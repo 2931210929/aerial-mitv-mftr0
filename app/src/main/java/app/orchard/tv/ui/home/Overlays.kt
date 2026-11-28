@@ -1,5 +1,8 @@
 package app.orchard.tv.ui.home
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -177,6 +180,18 @@ fun AppMenu(
     // A look at the disk (and a hash, for an input): once per app, not on each recomposition of the
     // menu as it grows in.
     val customIcon = remember(shownApp.key, CustomIcons.version) { CustomIcons.has(shownApp.key) }
+    // Some firmwares (Xiaomi MiTV-MFTR0) ship no app-details page: starting the standard settings
+    // intent throws and ends in "not supported on this TV". Offer the row only where the system
+    // actually resolves the intent; on other TVs it behaves exactly as before.
+    val context = LocalContext.current
+    val hasAppInfoPage = remember {
+        runCatching {
+            context.packageManager.resolveActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
+                0,
+            ) != null
+        }.getOrDefault(false)
+    }
 
     BackHandler(enabled = visible) { if (page != MenuPage.Main) page = MenuPage.Main else onDismiss() }
     LaunchedEffect(visible, page) {
@@ -257,7 +272,7 @@ fun AppMenu(
                                 if (customIcon) {
                                     MenuRow(Glyph.Photo, stringResource(R.string.menu_reset_icon), { onResetIcon(shownApp.key) })
                                 }
-                                if (shownApp.shortcut == null) MenuRow(Glyph.Info, stringResource(R.string.menu_info), { onInfo(shownApp.key) })
+                                if (hasAppInfoPage && shownApp.shortcut == null) MenuRow(Glyph.Info, stringResource(R.string.menu_info), { onInfo(shownApp.key) })
                             }
                             // What the TV starts on, for homes that switch it on to watch television.
                             val boots = shownApp.source?.let { it.id == AerialSettings.bootSource } ?: (shownApp.key == AerialSettings.bootApp)
