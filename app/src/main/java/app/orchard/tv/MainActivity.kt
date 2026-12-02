@@ -1261,7 +1261,15 @@ class MainActivity : ComponentActivity() {
             FilmAfterInput.noteOpened(this, app.launchIntent())
             if (app.source != null) allowInputThroughHome(app.launchIntent())
             if (HisenseSources.open(this, app.launchIntent())) return
-            startActivity(settingsLaunchIntent(this, app.launchIntent()), options)
+            // Xiaomi's Kids tile (OK兔, com.mitv.tvhome.othertv.dbsc) holds the last video frame in
+            // its task. On a wake the firmware restores that task over Home, so the old programme's
+            // frame flashed before Aerial drew (the owner, 2026-12-02). Launching it with CLEAR_TASK
+            // keeps every entry a fresh task — nothing stale left to restore — and leaves its
+            // package, signature and membership data alone. Only this one tile, no other app.
+            val launch = if (app.key == "shortcut:kids") {
+                app.launchIntent().apply { addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK) }
+            } else app.launchIntent()
+            startActivity(settingsLaunchIntent(this, launch), options)
         } catch (e: Exception) {
             // XGIMI (GMUI): nothing answers the passthrough intent a source tile carries, so the tile
             // opens the source page of its settings service instead (issue #241).
