@@ -491,11 +491,12 @@ object AppCatalog {
             val own = if (stockHome) SystemTile.Home
                 else if (system) SYSTEM_TILES[pkg] ?: byCategory[pkg]?.takeIf { banner == null } else null
             val custom = CustomIcons.load(pkg)
-            // The owner's GitHub picture is the default for a tile unless he picked a source on the
-            // phone page himself; that manual pick always wins. Where he has none, fall through to
-            // the upstream library (or, for firmware apps, Aerial's own drawing).
-            val manuallyPicked = IconLibrary.pick(pkg) != null
-            val owner = if (custom == null && !manuallyPicked) OwnerIcons.load(pkg) else null
+            // The owner's GitHub picture is the default for every tile: if the owner uploaded a
+            // picture for this package it wins over the upstream library and over any pick made
+            // before the owner library existed. Only a picture uploaded from the phone page (and
+            // never a mere source pick) outranks it. Where the owner has none, fall through to the
+            // upstream library (or, for firmware apps, Aerial's own drawing).
+            val owner = if (custom == null) OwnerIcons.load(pkg) else null
             // Aerial's own tiles for the firmware's apps keep their look; any other app's
             // ready-made picture comes before what Aerial would draw from its banner or icon.
             val library = if (custom == null && owner == null && (own == null || IconLibrary.pick(pkg) == IconLibrary.Pick.Library)) IconLibrary.load(pkg) else null
