@@ -1261,14 +1261,19 @@ class MainActivity : ComponentActivity() {
             FilmAfterInput.noteOpened(this, app.launchIntent())
             if (app.source != null) allowInputThroughHome(app.launchIntent())
             if (HisenseSources.open(this, app.launchIntent())) return
-            // Xiaomi's Kids tile (OK兔, com.mitv.tvhome.othertv.dbsc) holds the last video frame in
-            // its task. On a wake the firmware restores that task over Home, so the old programme's
-            // frame flashed before Aerial drew (the owner, 2026-12-02). Launching it with CLEAR_TASK
-            // keeps every entry a fresh task — nothing stale left to restore — and leaves its
-            // package, signature and membership data alone. Only this one tile, no other app.
-            val launch = if (app.key == "shortcut:kids") {
-                app.launchIntent().apply { addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK) }
-            } else app.launchIntent()
+            // Xiaomi's kids app answers two tiles: our shortcut (ENTER_KIDS_MODE, package
+            // com.mitv.tvhome) and the app's own launcher entry (com.mitv.tvhome.othertv.dbsc,
+            // KidsActivity) — the owner's start came through the latter (2026-12-03), which the
+            // shortcut:kids key alone missed, and the stale-task frame flashed again. Either way
+            // the task holds its surface across standby (see HomeGuardService.putKidsAwayAtSleep),
+            // so every entry starts a fresh task: nothing stale left to restore. The package,
+            // signature and membership data are left alone, and no other app is touched.
+            val launch = app.launchIntent().also {
+                if (app.key == "shortcut:kids" ||
+                    it.component?.packageName == "com.mitv.tvhome.othertv.dbsc" ||
+                    it.getPackage() == "com.mitv.tvhome"
+                ) it.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            }
             startActivity(settingsLaunchIntent(this, launch), options)
         } catch (e: Exception) {
             // XGIMI (GMUI): nothing answers the passthrough intent a source tile carries, so the tile

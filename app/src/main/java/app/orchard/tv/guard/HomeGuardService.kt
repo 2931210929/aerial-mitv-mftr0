@@ -594,14 +594,49 @@ class HomeGuardService : AccessibilityService() {
                 // Credential storage, like the Home note below: not while locked.
                 if (GuardSetup.isUserUnlocked(this@HomeGuardService)) BootOpen.noteScreenOff(this@HomeGuardService)
                 if (GuardSetup.offInStandby(this@HomeGuardService)) GuardSetup.stepOutForStandby(this@HomeGuardService)
+                putKidsAwayAtSleep()
                 return
             }
             // Firmwares put their own launcher back in front while the TV is in standby, and no
             // window change follows on wake. Look once things have settled after the screen lights.
             screenOnAt = SystemClock.elapsedRealtime()
             restartForegroundCheck()
+            // Xiaomi's kids app and the player its playback runs in keep their tasks through
+            // standby, and the firmware restores that task over Home at a wake: its stale surface
+            // — a video frame, an error dialog — showed until this takeover's settle had passed
+            // (MiTV-MFTR0, the owner, 2026-12-03). With one of them known to be front there is
+            // nothing to wait for; the takeover below stays as the backstop.
+            if (kidsPlaybackInFront()) goHome(woke = true)
             takeOverOnceSettled("screen on", woke = true)
         }
+    }
+
+    /** Xiaomi's kids app (OK兔) and the Xiaomi player its playback runs in; see kidsPlaybackInFront. */
+    private val kidsPlayback = setOf("com.mitv.tvhome.othertv.dbsc", "com.mitv.mivideoplayer")
+
+    /**
+     * Whether one of them is in front now. The guard may have been restarted over standby (the
+     * firmware kills and starts Home around the screen event, MiTV-MFTR0), where no window change
+     * has been seen; usage stats name the app that was front last instead.
+     */
+    private fun kidsPlaybackInFront(): Boolean {
+        val front = lastWindow?.first ?: frontByUsage()?.first ?: return false
+        return front in kidsPlayback
+    }
+
+    /**
+     * The kids app holds its task through standby and the firmware restores it over Home at a
+     * wake, so the last programme's frame showed before Home did (the owner, 2026-12-02). Its
+     * process can be put away by a third party (verified on MiTV-MFTR0); the player's cannot, it
+     * hosts a service the system will not kill — for that task the wake's instant takeover above
+     * is the answer. Playback is over at standby either way: Home comes back at the wake.
+     */
+    private fun putKidsAwayAtSleep() {
+        val front = lastWindow?.first ?: return
+        if (front !in kidsPlayback) return
+        val am = getSystemService<android.app.ActivityManager>() ?: return
+        for (pkg in kidsPlayback) runCatching { am.killBackgroundProcesses(pkg) }
+        DiagLog.i("guard: screen off over kids playback ($front); put its processes away where the system allowed")
     }
 
     /**
