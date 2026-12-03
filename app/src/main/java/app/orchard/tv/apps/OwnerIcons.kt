@@ -25,12 +25,14 @@ import java.net.URL
  *
  * No index: the file name *is* the package, so adding a picture to the repo is all it takes. The
  * site is checked at most every [RETRY_MS] and fully (re-downloading pictures already here, so an
- * edit reaches the TV) every [FULL_CHECK_MS] or after an update. Raw GitHub is reachable from this
- * TV (the owner, 2026-12-03): a 404 means "no picture here", not a network failure.
+ * edit reaches the TV) every [FULL_CHECK_MS] or after an update. raw.githubusercontent.com times out
+ * on this TV (verified 2026-12-03), so jsDelivr serves the same repo through its China nodes.
  */
 object OwnerIcons {
     private const val TAG = "AerialOwnerIcons"
-    private const val BASE = "https://raw.githubusercontent.com/le5inioo/Aerial-MiTV/main/docs/tile-icons/"
+    // raw.githubusercontent.com is throttled on this TV (SocketTimeout, verified 2026-12-03);
+    // jsDelivr serves the same repo through its China nodes and answers immediately here.
+    private const val BASE = "https://cdn.jsdelivr.net/gh/le5inioo/Aerial-MiTV@main/docs/tile-icons/"
     private const val RETRY_MS = 10 * 60 * 1000L
     private const val FULL_CHECK_MS = 12 * 60 * 60 * 1000L
 
