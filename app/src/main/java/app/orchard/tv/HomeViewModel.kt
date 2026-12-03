@@ -18,6 +18,7 @@ import app.orchard.tv.apps.AppNames
 import app.orchard.tv.apps.LayoutOps
 import app.orchard.tv.apps.CustomIcons
 import app.orchard.tv.apps.IconLibrary
+import app.orchard.tv.apps.OwnerIcons
 import app.orchard.tv.apps.SourceLooks
 import app.orchard.tv.apps.FOLDER_KEY_PREFIX
 import app.orchard.tv.apps.SOURCE_KEY_PREFIX
@@ -197,6 +198,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         CustomIcons.onChange(customIconsChanged)
         // Library pictures that arrived, or the library turned on or off.
         viewModelScope.launch { snapshotFlow { IconLibrary.version }.drop(1).collect { reload() } }
+        // The owner's own GitHub pictures that arrived.
+        viewModelScope.launch { snapshotFlow { OwnerIcons.version }.drop(1).collect { reload() } }
         offerSetupOnce()
         // An input's device or name, chosen from its tile's menu or the phone page.
         viewModelScope.launch { snapshotFlow { SourceLooks.all }.drop(1).collect { if (loaded) arrange() } }
@@ -308,6 +311,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val installed = all.mapTo(HashSet()) { it.packageName }
         viewModelScope.launch {
             if (IconLibrary.refresh(installed)) IconLibrary.changed()
+            if (OwnerIcons.refresh(installed)) OwnerIcons.changed()
         }
     }
 
