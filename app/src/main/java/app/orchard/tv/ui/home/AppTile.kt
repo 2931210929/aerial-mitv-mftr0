@@ -1,5 +1,6 @@
 package app.orchard.tv.ui.home
 
+import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.BlurMaskFilter
 import android.graphics.ComposeShader
@@ -635,16 +636,66 @@ object TileFaces {
 
 private fun tileFace(back: ImageBitmap, w: Int, h: Int, radius: Float, rimWidth: Float): ImageBitmap {
     val src = back.asAndroidBitmap()
+    // A BitmapShader scale is bilinear: it reads only a 2x2 neighbourhood, so shrinking a 640px
+    // picture to a ~340px tile skips most source pixels and leaves visible stairs on curves and
+    // diagonals. Fit it with an area average first, then draw 1:1 (owner's icons, 2026-12-03).
+    val fitted = if (src.width == w && src.height == h) src else boxFit(src, w, h)
     val bitmap = createBitmap(w, h)
     android.graphics.Canvas(bitmap).apply {
         val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            shader = BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-                .apply { setLocalMatrix(Matrix().apply { setScale(w.toFloat() / src.width, h.toFloat() / src.height) }) }
+            shader = BitmapShader(fitted, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         }
         drawPath(smoothRectPath(Rect(0f, 0f, w.toFloat(), h.toFloat()), radius).asAndroidPath(), fill)
         drawBitmap(tileRim(w, h, radius, rimWidth, RIM_AT_REST).asAndroidBitmap(), 0f, 0f, null)
     }
     return bitmap.frozen().asImageBitmap()
+}
+
+/**
+ * Area-averages [src] into a [w]x[h] bitmap: each destination pixel is the coverage-weighted mean
+ * of the source pixels under it. Unlike a bilinear matrix scale this reads every source pixel, so
+ * thin diagonal and curved detail survives the shrink instead of turning into stairs.
+ */
+private fun boxFit(src: Bitmap, w: Int, h: Int): Bitmap {
+    val sw = src.width
+    val sh = src.height
+    val pixels = IntArray(sw * sh)
+    src.getPixels(pixels, 0, sw, 0, 0, sw, sh)
+    val out = IntArray(w * h)
+    for (y in 0 until h) {
+        val y0 = y.toFloat() * sh / h
+        val y1 = (y + 1).toFloat() * sh / h
+        val iy0 = y0.toInt()
+        val iy1 = minOf(sh, kotlin.math.ceil(y1).toInt())
+        for (x in 0 until w) {
+            val x0 = x.toFloat() * sw / w
+            val x1 = (x + 1).toFloat() * sw / w
+            val ix0 = x0.toInt()
+            val ix1 = minOf(sw, kotlin.math.ceil(x1).toInt())
+            var r = 0f; var g = 0f; var b = 0f; var a = 0f; var wt = 0f
+            for (sy in iy0 until iy1) {
+                val wy = minOf(y1, sy + 1f) - maxOf(y0, sy.toFloat())
+                if (wy <= 0f) continue
+                for (sx in ix0 until ix1) {
+                    val wx = minOf(x1, sx + 1f) - maxOf(x0, sx.toFloat())
+                    if (wx <= 0f) continue
+                    val weight = wx * wy
+                    val c = pixels[sy * sw + sx]
+                    r += ((c shr 16) and 0xFF) * weight
+                    g += ((c shr 8) and 0xFF) * weight
+                    b += (c and 0xFF) * weight
+                    a += ((c ushr 24) and 0xFF) * weight
+                    wt += weight
+                }
+            }
+            if (wt <= 0f) { out[y * w + x] = 0; continue }
+            out[y * w + x] = (((a / wt + 0.5f).toInt().coerceIn(0, 255)) shl 24) or
+                (((r / wt + 0.5f).toInt().coerceIn(0, 255)) shl 16) or
+                (((g / wt + 0.5f).toInt().coerceIn(0, 255)) shl 8) or
+                ((b / wt + 0.5f).toInt().coerceIn(0, 255))
+        }
+    }
+    return createBitmap(w, h).also { it.setPixels(out, 0, w, 0, 0, w, h) }
 }
 
 /** The tile's rim: a hairline just inside its continuous outline, white at [alpha] on clear. */
