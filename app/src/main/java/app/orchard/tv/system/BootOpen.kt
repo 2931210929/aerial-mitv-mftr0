@@ -25,6 +25,7 @@ object BootOpen {
     private const val SCREEN_OFF_BOOT = "screen_off_boot"
     private const val SCREEN_OFF_BOOT_ID = "screen_off_boot_id"
     private const val OPENED_ASLEEP = "boot_open_asleep"
+    private const val OPENED_AGAIN = "boot_open_again"
     private const val WAKE_ARMED_ELAPSED = "wake_splash_armed"
     private const val WAKE_ARMED_BOOT = "wake_splash_armed_boot"
     private const val AWAKE_ASLEEP = "awake_asleep"
@@ -141,11 +142,26 @@ object BootOpen {
             SystemClock.elapsedRealtime() - at < ms
     }
 
-    fun noteOpened(context: Context) {
+    /** [again]: opened again because the stock launcher covered it (Home Guard's EXTRA_REOPEN_BOOT). */
+    fun noteOpened(context: Context, again: Boolean = false) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit(commit = true) {
             putLong(OPENED_ELAPSED, SystemClock.elapsedRealtime()).putLong(OPENED_BOOT, bootStamp())
-                .putLong(OPENED_ASLEEP, asleep()).putString(OPENED_BOOT_ID, BOOT_ID)
+                .putLong(OPENED_ASLEEP, asleep()).putString(OPENED_BOOT_ID, BOOT_ID).putBoolean(OPENED_AGAIN, again)
         }
+    }
+
+    /**
+     * When (elapsedRealtime) the target was last opened in this boot, and whether that was a reopen
+     * over a covering stock launcher; null if not opened in this boot. A reopen is not answered by
+     * another: on Coocaa 8A001_J3 (Android 9, issue #1855, the reporter's logcat) the viewer left
+     * 凤凰秀 with Back, the stock launcher Aerial's death had uncovered came up, and the guard took
+     * that for a cover and opened the app again, four times in a minute.
+     */
+    fun lastOpen(context: Context): Pair<Long, Boolean>? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val opened = prefs.getLong(OPENED_ELAPSED, -1L)
+        if (opened < 0 || !thisBoot(opened, prefs.getLong(OPENED_BOOT, 0L), prefs.getString(OPENED_BOOT_ID, null))) return null
+        return opened to prefs.getBoolean(OPENED_AGAIN, false)
     }
 
     /**

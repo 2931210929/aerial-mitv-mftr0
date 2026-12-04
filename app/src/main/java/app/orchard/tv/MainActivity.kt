@@ -120,6 +120,14 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: Context, intent: Intent) = vm.reload()
     }
 
+    private val externalAppsReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val pkgs = intent.getStringArrayExtra(Intent.EXTRA_CHANGED_PACKAGE_LIST)
+            DiagLog.i("${intent.action?.substringAfterLast('.')}: ${pkgs?.size ?: 0} apps")
+            vm.reload()
+        }
+    }
+
     private val volumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = vm.refreshVolume()
     }
@@ -354,6 +362,15 @@ class MainActivity : ComponentActivity() {
             IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_SCREEN_OFF) },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        // Apps on adopted storage (a USB drive made internal) are registered once the drive is
+        // mounted, which on Sony KD-65X9088H came after the boot catch-up: they stayed off Home
+        // until Aerial restarted (issue #1829). No package broadcast is sent for them, only this
+        // one, so it is heard while Home exists, stopped or not. Protected: only the system sends it.
+        ContextCompat.registerReceiver(
+            this, externalAppsReceiver,
+            IntentFilter(Intent.ACTION_EXTERNAL_APPLICATIONS_AVAILABLE).apply { addAction(Intent.ACTION_EXTERNAL_APPLICATIONS_UNAVAILABLE) },
+            ContextCompat.RECEIVER_EXPORTED,
+        )
         // Control Center shows things that change while it is open (Home Guard binds a few seconds
         // after Aerial starts): look again every few seconds, only while it is open and Aerial is on screen.
         lifecycleScope.launch {
@@ -423,6 +440,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         if (locked) runCatching { unregisterReceiver(unlocked) }
         runCatching { unregisterReceiver(screenOnReceiver) }
+        runCatching { unregisterReceiver(externalAppsReceiver) }
         super.onDestroy()
     }
 
@@ -566,7 +584,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             DiagLog.i("$reason: opening ${intent.first}, what the TV starts on")
-            BootOpen.noteOpened(this@MainActivity)
+            BootOpen.noteOpened(this@MainActivity, again)
             openedAppSinceHome = true
             open(intent.second)
             if (again && id != null) nudgeVolumeAfterReopen()
