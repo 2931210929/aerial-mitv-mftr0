@@ -19,6 +19,7 @@ import app.orchard.tv.apps.LayoutOps
 import app.orchard.tv.apps.CustomIcons
 import app.orchard.tv.apps.IconLibrary
 import app.orchard.tv.apps.OwnerIcons
+import app.orchard.tv.apps.SourceIcons
 import app.orchard.tv.apps.SourceLooks
 import app.orchard.tv.apps.FOLDER_KEY_PREFIX
 import app.orchard.tv.apps.SOURCE_KEY_PREFIX
@@ -200,6 +201,16 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { snapshotFlow { IconLibrary.version }.drop(1).collect { reload() } }
         // The owner's own GitHub pictures that arrived.
         viewModelScope.launch { snapshotFlow { OwnerIcons.version }.drop(1).collect { reload() } }
+        // Retries the owner's GitHub pictures while Home lives: a picture uploaded after Home
+        // started used to wait for the next restart or the 12-hour full check, so freshly added
+        // ones (new sources, new apps) never showed up (the owner, 2026-12-04). Both refreshers
+        // throttle themselves to ten minutes, so this tick only paces them.
+        viewModelScope.launch {
+            while (true) {
+                delay(10 * 60 * 1000L)
+                if (loaded) refreshIconLibrary()
+            }
+        }
         offerSetupOnce()
         // An input's device or name, chosen from its tile's menu or the phone page.
         viewModelScope.launch { snapshotFlow { SourceLooks.all }.drop(1).collect { if (loaded) arrange() } }
@@ -309,6 +320,11 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     /** Ready-made pictures for the apps just loaded, in the background; Home reloads when some arrive. */
     private fun refreshIconLibrary() {
         val installed = all.mapTo(HashSet()) { it.packageName }
+        // Inputs take a plain name in the owner's library (source-hdmi1, source-atv...), not their
+        // id, which is no file name; fetched like an app's picture (the owner, 2026-12-04). The
+        // catalog holds apps only — the sources live in the arrangement ([AppCatalog.sources]) —
+        // so take every input, pinned or not, and the picture is here when the tile shows up.
+        AppCatalog.sources.forEach { installed += SourceIcons.name(it) }
         viewModelScope.launch {
             if (IconLibrary.refresh(installed)) IconLibrary.changed()
             if (OwnerIcons.refresh(installed)) OwnerIcons.changed()
