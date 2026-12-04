@@ -708,7 +708,7 @@ private fun WallpaperCard(
     val cardW = with(density) { 168.dp.roundToPx() }
     val cardH = with(density) { 94.dp.roundToPx() }
     val corner = with(density) { CardCorner.toPx() }
-    val thumb by produceState<ImageBitmap?>(null, wp.id, Wallpapers.items, picture, cardW, cardH) {
+    val thumb by produceState<ImageBitmap?>(null, wp.id, Wallpapers.items, picture, cardW, cardH, Wallpapers.sourceIconStamp(wp.id)) {
         value = withContext(Dispatchers.Default) {
             Wallpapers.thumbnail(wp.id)?.let { smoothCut(it, cardW, cardH, corner).asImageBitmap() }
         }
@@ -745,8 +745,9 @@ private fun WallpaperCard(
                 if (wp.kind == WallpaperKind.Live || wp.kind == WallpaperKind.Video) {
                     GlyphIcon(Glyph.Play, Color.White, 22.dp, Modifier.align(Alignment.BottomStart).padding(7.dp))
                 }
-                // An input's picture cannot be copied for a card: its mark over the dark picture.
-                if (wp.kind == WallpaperKind.Source) {
+                // Without an owner's icon the input's card keeps its mark over the dark picture;
+                // with one the icon is the card (see Wallpapers.thumbnail).
+                if (wp.kind == WallpaperKind.Source && Wallpapers.sourceIconStamp(wp.id) == 0L) {
                     GlyphIcon(Glyph.Hdmi, Color.White, 34.dp, Modifier.align(Alignment.Center))
                 }
             }

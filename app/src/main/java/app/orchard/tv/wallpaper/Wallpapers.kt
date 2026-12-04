@@ -17,6 +17,7 @@ import androidx.core.content.edit
 import app.orchard.tv.ui.components.UhdCanvas
 import app.orchard.tv.BuildConfig
 import app.orchard.tv.guard.GuardSetup
+import app.orchard.tv.apps.OwnerIcons
 import app.orchard.tv.settings.AerialSettings
 import app.orchard.tv.system.DiagLog
 import app.orchard.tv.ui.home.fileFramesJam
@@ -142,6 +143,9 @@ object Wallpapers {
 
     /** TV inputs that can play behind Home, by TvInputInfo id and name; set as Home lists inputs. */
     private var sources: List<Pair<String, String>> = emptyList()
+
+    /** Each input's name in the owner's icon library (`source-hdmi1`, …), for the picker's card. */
+    private var sourceAliases: Map<String, String> = emptyMap()
     private val bakedDir by lazy { File(app.filesDir, "backdrop").apply { mkdirs() } }
     private val thumbs = HashMap<String, Bitmap>()
 
@@ -1288,7 +1292,9 @@ object Wallpapers {
             return perApp.values.firstOrNull()?.let { thumbnail(it) }
                 ?: Gradients.render(Gradients.presets.first(), 384, 216)
         }
-        synchronized(thumbs) { thumbs[id] }?.let { return it }
+        // An input's card follows the owner's icon, which can change under a kept one: it is not
+        // cached here, and its stamp is the card's key to ask again (see sourceIconStamp).
+        if (!id.startsWith(SOURCE_PREFIX)) synchronized(thumbs) { thumbs[id] }?.let { return it }
         // A frame kept meanwhile (useLiveFrame) makes this one old: shown, not kept.
         val version = pictureVersion
         val wp = (if (id == LATEST_DAILY || id == ROTATE_PHOTOS) resolve(id) else items.firstOrNull { it.id == id }) ?: return null
@@ -1299,11 +1305,24 @@ object Wallpapers {
             // Not kept when the host gave nothing: a later look tries again (the thumbnail used to
             // be blank while only the screensaver had ever asked the host, the owner 2026-11-14).
             WallpaperKind.Webhost -> webhostPreview(384, 216) ?: return Gradients.render(Gradients.presets.first(), 384, 216)
+            // The owner's icon for the input, as on its Home tile; the dark picture and its HDMI
+            // mark stay for an input the library has none of (the owner, 2026-12-04).
+            WallpaperKind.Source -> sourceIcon(wp.id, 384, 216)
             else -> picture(wp, 384, 216)
         }
-        if (b != null) synchronized(thumbs) { if (version == pictureVersion) thumbs[id] = b }
+        if (b != null && !id.startsWith(SOURCE_PREFIX)) synchronized(thumbs) { if (version == pictureVersion) thumbs[id] = b }
         return b
     }
+
+    /** The owner's icon for an input's picker card, cover-cropped; null when the library has none. */
+    private fun sourceIcon(id: String, w: Int, h: Int): Bitmap? {
+        val alias = sourceAliases[id.removePrefix(SOURCE_PREFIX)] ?: return null
+        return OwnerIcons.load(alias)?.let { Images.cover(it, w, h) }
+    }
+
+    /** When the input's owner's icon last changed, 0 with none: the card asks again on it. */
+    fun sourceIconStamp(id: String): Long =
+        sourceAliases[id.removePrefix(SOURCE_PREFIX)]?.let { OwnerIcons.stamp(it) } ?: 0L
 
     private fun rebuildBackdrop() {
         backdropJob?.cancel()
@@ -1671,10 +1690,15 @@ object Wallpapers {
         else if (isVideo()) rebuildBackdrop()
     }
 
-    /** The TV inputs Home lists that can play behind it, as (TvInputInfo id, name). */
-    fun setSources(list: List<Pair<String, String>>) {
-        if (list == sources) return
-        sources = list
+    /**
+     * The TV inputs Home lists that can play behind it, as (TvInputInfo id, name, name in the
+     * owner's icon library). The icon names the input's picker card (the owner, 2026-12-04).
+     */
+    fun setSources(list: List<Triple<String, String, String>>) {
+        val aliases = list.associate { it.first to it.third }
+        if (list.map { it.first to it.second } == sources && aliases == sourceAliases) return
+        sources = list.map { it.first to it.second }
+        sourceAliases = aliases
         rebuildList()
     }
 

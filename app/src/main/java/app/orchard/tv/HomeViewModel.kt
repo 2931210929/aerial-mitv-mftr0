@@ -389,7 +389,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         // makes up for TCL, Skyworth and the like open only in the maker's own player.
         Wallpapers.setSources(
             shownSources.filter { (it.kind == SourceKind.Hdmi || it.kind == SourceKind.DisplayPort) && '/' in it.id }
-                .map { it.id to (it.deviceName?.let { d -> "${it.label} · $d" } ?: it.label) },
+                .map { Triple(it.id, it.deviceName?.let { d -> "${it.label} · $d" } ?: it.label, SourceIcons.name(it)) },
         )
         // Names typed on the phone page stand in for the apps' own, everywhere Home shows one.
         val named = all.map { e -> AppNames.of(e.key)?.let { e.copy(label = it) } ?: e }
