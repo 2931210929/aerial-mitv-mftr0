@@ -53,6 +53,10 @@ SDK=$("$ADB" shell getprop ro.build.version.sdk | tr -d '\r')
 echo "== Android SDK $SDK, $( "$ADB" shell getprop ro.product.model | tr -d '\r')"
 
 echo "== installing $APK"
+# The dex metadata is already inside the APK (assets/aerial-dm/28.dm and 31.dm). It must be on
+# the device for the device's package manager to use it, but the owner, not this script, runs the
+# compile: the "Make Aerial Smoother" row beside Personalize reinstalls the APK with its own .dm
+# (SelfCompile). No install-multiple and no adb compile here, so each install leaves the row showing.
 OUT=$("$ADB" install -r "$APK" 2>&1 || true)
 if ! printf '%s' "$OUT" | grep -q Success; then
   case "$OUT" in
@@ -107,11 +111,11 @@ if [ "${KEEP_ADB:-1}" = 1 ]; then
   "$ADB" shell am broadcast -a "$CONFIG" -n "$PKG/app.orchard.tv.guard.ConfigReceiver" --ez keep_adb true >/dev/null 2>&1 || true
 fi
 
+# Fresh process on the new code. It starts uncompiled on purpose: the owner runs the compile
+# from Control Center, beside Personalize, when it suits them (2026-12-03).
+"$ADB" shell am force-stop "$PKG" >/dev/null 2>&1 || true
 "$ADB" shell am start -W -n "$HOME_ACT" >/dev/null 2>&1 || true
-sleep 5
-# Ahead-of-time compilation after the first start (Xiaomi treats "speed" as "speed-profile",
-# which needs the profile Aerial writes as it runs).
-"$ADB" shell cmd package compile -m speed -f "$PKG" >/dev/null 2>&1 || true
+sleep 2
 
 echo
 echo "== verification"

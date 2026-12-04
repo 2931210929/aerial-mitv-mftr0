@@ -23,6 +23,9 @@ import java.net.URL
  * the upstream [IconLibrary] is used instead. A picture uploaded in the phone page (CustomIcons)
  * still wins, and so does a choice the owner made there explicitly.
  *
+ * An input (HDMI, tuner, USB) has no package and no file-safe id, so it is fetched under a plain
+ * name made from its kind ([SourceIcons]: `source-hdmi1`, `source-atv`...).
+ *
  * No index: the file name *is* the package, so adding a picture to the repo is all it takes. The
  * site is checked at most every [RETRY_MS] and fully (re-downloading pictures already here, so an
  * edit reaches the TV) every [FULL_CHECK_MS] or after an update. raw.githubusercontent.com times out
@@ -51,7 +54,16 @@ object OwnerIcons {
     }
 
     private fun fileFor(pkg: String): File? =
-        if (::dir.isInitialized && CustomIcons.isValidKey(pkg)) File(dir, "$pkg.png").takeIf { it.exists() } else null
+        if (::dir.isInitialized && isValidName(pkg)) File(dir, "$pkg.png").takeIf { it.exists() } else null
+
+    /**
+     * A package name, or an input's plain name such as `source-hdmi1` ([SourceIcons]): letters,
+     * digits, dots, underscores and dashes. No slash (a path) and no ".." (out of the folder).
+     */
+    fun isValidName(name: String): Boolean =
+        name.length in 1..64 && NAME.matches(name) && !name.contains("..") && !name.startsWith("-")
+
+    private val NAME = Regex("^[A-Za-z0-9_.-]+$")
 
     /** The owner's picture of [pkg] is on this TV. */
     fun has(pkg: String): Boolean = fileFor(pkg) != null
@@ -86,7 +98,7 @@ object OwnerIcons {
 
             var changed = false
             for (pkg in installed) {
-                if (!CustomIcons.isValidKey(pkg)) continue
+                if (!isValidName(pkg)) continue
                 val file = File(dir, "$pkg.png")
                 if (file.exists() && !fullCheck) continue
                 if (download(BASE + pkg + ".png", file)) changed = true

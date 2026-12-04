@@ -14,7 +14,9 @@ import app.orchard.tv.apps.AppEntry
 import app.orchard.tv.apps.AppNames
 import app.orchard.tv.apps.CustomIcons
 import app.orchard.tv.apps.IconLibrary
+import app.orchard.tv.apps.OwnerIcons
 import app.orchard.tv.apps.SourceDevice
+import app.orchard.tv.apps.SourceIcons
 import app.orchard.tv.apps.SourceLooks
 import app.orchard.tv.apps.TileArtFactory
 import app.orchard.tv.settings.AerialSettings
@@ -361,22 +363,35 @@ class PhoneServer private constructor(
                     // An input's label as Home will show it once it has arranged the new look.
                     val look = SourceLooks.of(src.id)
                     val label = look?.let { it.name ?: it.device?.let { d -> context.getString(d.label) } } ?: src.label
+                    // Its picture in the owner's library has a plain name (SourceIcons); [file] is
+                    // sent so the page can show which file to add there.
+                    val alias = SourceIcons.name(src)
+                    val custom = CustomIcons.has(a.key)
+                    val owner = !custom && OwnerIcons.has(alias)
                     // The stamp makes the phone fetch the tile again once its picture changes.
-                    put(JSONObject().put("key", a.key).put("label", label).put("default", src.label).put("custom", CustomIcons.has(a.key)).put("stamp", CustomIcons.stamp(a.key))
+                    put(JSONObject().put("key", a.key).put("label", label).put("default", src.label)
+                        .put("custom", custom).put("owner", owner)
+                        .put("icon", when { custom -> "custom"; owner -> "owner"; else -> "own" })
+                        .put("file", alias)
+                        .put("stamp", CustomIcons.stamp(a.key) + OwnerIcons.stamp(alias))
                         .put("source", true).put("port", src.label).put("name", look?.name ?: "").put("device", look?.device?.key ?: "").put("look", look.hashCode()))
                 }
                 apps.forEach { (a, label) ->
                     // [icon] is where the tile's picture comes from now; [library] whether the icon
-                    // library has one for this app, which the phone can pick instead.
+                    // library has one for this app, which the phone can pick instead; [owner] whether
+                    // the owner's GitHub library has one, which no pick here can override.
+                    val custom = CustomIcons.has(a.key)
+                    val owner = OwnerIcons.has(a.key)
                     val icon = when {
-                        CustomIcons.has(a.key) -> "custom"
+                        custom -> "custom"
+                        owner -> "owner"
                         IconLibrary.has(a.key) && AppCatalog.usesLibrary(a.key) -> "library"
                         else -> "own"
                     }
                     put(JSONObject().put("key", a.key).put("label", label).put("default", a.label).put("name", AppNames.of(a.key) ?: "")
-                        .put("custom", CustomIcons.has(a.key)).put("library", IconLibrary.has(a.key)).put("icon", icon)
+                        .put("custom", custom).put("library", IconLibrary.has(a.key)).put("owner", owner).put("icon", icon)
                         .put("choices", libraryChoices(a.key, icon == "library"))
-                        .put("stamp", CustomIcons.stamp(a.key) + IconLibrary.stamp(a.key) + icon.hashCode()))
+                        .put("stamp", CustomIcons.stamp(a.key) + OwnerIcons.stamp(a.key) + IconLibrary.stamp(a.key) + icon.hashCode()))
                 }
             })
             .put("layout", layoutState())
@@ -463,9 +478,23 @@ class PhoneServer private constructor(
         // versioned URL (a library pick showed the previous picture until the next change).
         val isApp = app.source == null && app.folder == null
         val library = isApp && !own && IconLibrary.has(pkg)
+        // An input's picture in the owner's library lives under its plain name (SourceIcons), not
+        // its id, which no file on the site can be called.
+        val alias = app.source?.let { SourceIcons.name(it) }
+        // The same order as Home (Apps.entry): a picture sent from the phone, then the owner's
+        // GitHub library, then the upstream library. The owner's was missing here, so an app that
+        // both libraries have (YouTube, say) showed the upstream picture on this page while Home
+        // drew the owner's (the owner, 2026-12-04).
+        val custom = if (isApp && !own) CustomIcons.load(pkg) else null
+        val owner = if (custom == null && !own) {
+            if (isApp) OwnerIcons.load(pkg) else alias?.let { OwnerIcons.load(it) }
+        } else null
         val picked = when {
-            own || !isApp -> null
-            else -> CustomIcons.load(pkg) ?: if (library && AppCatalog.usesLibrary(pkg)) IconLibrary.load(pkg) else null
+            own -> null
+            custom != null -> custom
+            owner != null -> owner
+            library && AppCatalog.usesLibrary(pkg) -> IconLibrary.load(pkg)
+            else -> null
         }
         val bmp = picked ?: run {
             // The app's own art when asked for, or when the library has a picture it does not use.

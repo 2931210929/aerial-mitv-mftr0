@@ -384,6 +384,12 @@ private fun MainPage(
             stringResource(R.string.cc_personalize),
             onClick = { vm.overlay = Overlay.Wallpaper },
         )
+        // Beside Personalize: an uncompiled Aerial runs slower. The owner runs the compile
+        // themselves, after an update or a reinstall (SelfCompile; no background dexopt).
+        LaunchedEffect(Unit) { SelfCompile.recheck(context) }
+        if (SelfCompile.offered) {
+            MenuRow(Glyph.Download, stringResource(R.string.cc_self_compile), onClick = { SelfCompile.run(context, auto = false) })
+        }
         // What the TV opens when switched on: easy to forget, and puzzling when it happens.
         vm.bootTargetLabel()?.let { name ->
             MenuRow(
@@ -399,13 +405,6 @@ private fun MainPage(
                 stringResource(R.string.cc_update_available, latest),
                 onClick = { vm.overlay = Overlay.ControlCenter(CcPage.Update) },
             )
-        }
-
-        // Android 9 to 11, Aerial running uncompiled: reinstalling itself has the system compile it,
-        // which needs the owner's confirmation there (SelfCompile; 12+ does it by itself).
-        LaunchedEffect(Unit) { SelfCompile.recheck(context) }
-        if (SelfCompile.offered) {
-            MenuRow(Glyph.Download, stringResource(R.string.cc_self_compile), onClick = { SelfCompile.run(context, auto = false) })
         }
 
         // Installed from the APK alone: how to finish, on the TV or with a computer.

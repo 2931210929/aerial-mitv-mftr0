@@ -24,7 +24,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
@@ -62,6 +61,7 @@ import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -283,17 +283,21 @@ fun AppTile(
                     // screensaver entries: 49 janky frames with the buffers, 27 without). The logo
                     // over the plate lets a little of it through meanwhile, unseen in a fade that short.
                     compositingStrategy = CompositingStrategy.ModulateAlpha
-                    zoom(scale)
+                    // Once the focus spring has settled and the face at the focused pixel size is
+                    // baked, that face is drawn 1:1 in its own pixels (see drawWithCache) and must
+                    // not be zoomed again here: shrinking it into the tile's coordinates and
+                    // stretching it back was two GPU resamples, which put stairs on the artwork's
+                    // curves and diagonals (2026-12-03). In flight, the rest face still zooms.
+                    if (scale < FOCUSED_SCALE - 0.005f) zoom(scale)
                     rotationY = leanY.value
                     rotationX = leanX.value
                     rotationZ = wobble?.value ?: 0f
                     translationX = push.value.x
                     translationY = push.value.y
                     cameraDistance = 14f * density
-                    // The plain rounded rect holds the continuous outline the tile draws itself,
-                    // and the hardware clips to it for free.
-                    shape = RoundedCornerShape(Corner)
-                    clip = true
+                    // No hardware clip here: the face carries its own continuous corner, and a
+                    // plain rounded-rect clip cuts across that outline at the arc's shoulder,
+                    // putting a hard 1px step on the very corner we supersample (2026-12-03).
                 }
                 .focusRequester(focusRequester)
                 .onFocusChanged {
@@ -424,51 +428,78 @@ fun AppTile(
                 val shape = BitmapShader(smoothMask(w, h, Corner.toPx()), Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
                     .apply { setLocalMatrix(Matrix().apply { setScale(size.width / w, size.height / h) }) }
                 val rim = tileRim(w, h, Corner.toPx(), 0.5.dp.toPx())
+
+                /** Plate and logo in [pw]×[ph] face pixels, drawn once per frame. */
+                fun DrawScope.paint(pw: Int, ph: Int, lite: Boolean) {
+                    val made = face(pw, ph)
+                    if (made != null) drawImage(made)
+                    else {
+                        // Cut to the outline here too, not only by the layer: Redmi X50 (MiTV-NSOP0,
+                        // Novatek, Android 9) showed the focused tile square-cornered as Back
+                        // started the screensaver (issue #654). Only until the face is made.
+                        if (!rawLogged[0] && (focused || lift > 0.01f)) { rawLogged[0] = true; DiagLog.i("tile ${app.label} drawn before its face, ${pw}x$ph") }
+                        clipPath(smoothRectPath(Rect(0f, 0f, pw.toFloat(), ph.toFloat()), Corner.toPx() * pw / size.width)) {
+                            drawImage(art.back, dstSize = IntSize(pw, ph), filterQuality = FilterQuality.Medium)
+                        }
+                    }
+                    art.fore?.let { fore ->
+                        val at = art.foreAt
+                        // Parallax: the logo travels further than the plate when the tile leans.
+                        val px = if (lite) 0f else leanY.value / 7f * pw * 0.035f
+                        val py = if (lite) 0f else -leanX.value / 7f * ph * 0.035f
+                        drawImage(
+                            fore,
+                            dstOffset = IntOffset((at.left * pw + px).roundToInt(), (at.top * ph + py).roundToInt()),
+                            dstSize = IntSize((at.width * pw).roundToInt(), (at.height * ph).roundToInt()),
+                            filterQuality = FilterQuality.Medium,
+                        )
+                    }
+                }
+
                 onDrawBehind {
-                    // Plate and logo are placed in the face's pixels; at focus the zoom undoes the scale.
-                    val lifted = scale > (1f + FOCUSED_SCALE) / 2f
-                    val pw = if (lifted) fw else w
-                    val ph = if (lifted) fh else h
+                    // Settled focus with its native-size face baked: the layer above stops zooming,
+                    // so draw the 338px face 1:1 on 338 screen pixels. Shrinking it into the tile's
+                    // 294px coordinates and letting the layer stretch it back was two GPU resamples
+                    // and left visible stairs on curves and diagonals (2026-12-03). Only the
+                    // in-flight frames still use the rest face and the layer's zoom.
+                    val settled = scale >= FOCUSED_SCALE - 0.005f
+                    val pw = if (settled) fw else w
+                    val ph = if (settled) fh else h
                     // Read here so the tile draws again when the faces it waits for are made.
                     TileFaces.version
                     // Lite: no sheen (a shader per frame) and no parallax on the focused tile.
                     val lite = AerialSettings.lite
-                    scale(size.width / pw, size.height / ph, pivot = Offset.Zero) {
-                        val made = face(pw, ph)
-                        if (made != null) drawImage(made)
-                        else {
-                            // Cut to the outline here too, not only by the layer: Redmi X50 (MiTV-NSOP0,
-                            // Novatek, Android 9) showed the focused tile square-cornered as Back
-                            // started the screensaver (issue #654). Only until the face is made.
-                            if (!rawLogged[0] && (focused || lift > 0.01f)) { rawLogged[0] = true; DiagLog.i("tile ${app.label} drawn before its face, ${pw}x$ph") }
-                            clipPath(smoothRectPath(Rect(0f, 0f, pw.toFloat(), ph.toFloat()), Corner.toPx() * pw / size.width)) {
-                                drawImage(art.back, dstSize = IntSize(pw, ph), filterQuality = FilterQuality.Medium)
+                    if (settled) {
+                        // Centre the bigger face on the tile it replaces, so switching from the
+                        // zoomed rest face does not jump the picture by (fw - w)/2 pixels.
+                        translate((w - pw) / 2f, (h - ph) / 2f) { paint(pw, ph, lite) }
+                    } else {
+                        scale(size.width / pw, size.height / ph, pivot = Offset.Zero) { paint(pw, ph, lite) }
+                    }
+                    if (lift > 0.01f) {
+                        // These overlays are baked at the tile's rest size and were scaled up by the
+                        // layer's zoom before web82. The zoom is now off once settled, so here they
+                        // must follow the same transform as the face: grow to pw×ph from the origin
+                        // AND shift by the same centering offset, or the sheen and rim sit (fw-w)/2
+                        // px down-right of the tile (2026-12-03).
+                        val shiftX = if (settled) (w - pw) / 2f else 0f
+                        val shiftY = if (settled) (h - ph) / 2f else 0f
+                        translate(shiftX, shiftY) {
+                            scale(pw.toFloat() / w, ph.toFloat() / h, pivot = Offset.Zero) {
+                                if (!lite) {
+                                    // Light from above: a soft sheen across the top, brighter where the tile leans toward it.
+                                    val glintX = size.width * (0.3f + leanY.value / 7f * 0.25f)
+                                    val glint = RadialGradient(
+                                        glintX, -size.height * 0.25f, size.width * 0.75f,
+                                        Color.White.copy(alpha = 0.28f * lift).toArgb(), Color.Transparent.toArgb(), Shader.TileMode.CLAMP,
+                                    )
+                                    drawRect(ShaderBrush(ComposeShader(glint, shape, PorterDuff.Mode.DST_IN)), blendMode = BlendMode.Screen)
+                                }
+                                // A focused tile's rim catches a little more light.
+                                drawImage(rim, dstSize = full, alpha = 0.08f * lift)
                             }
                         }
-                        art.fore?.let { fore ->
-                            val at = art.foreAt
-                            // Parallax: the logo travels further than the plate when the tile leans.
-                            val px = if (lite) 0f else leanY.value / 7f * pw * 0.035f
-                            val py = if (lite) 0f else -leanX.value / 7f * ph * 0.035f
-                            drawImage(
-                                fore,
-                                dstOffset = IntOffset((at.left * pw + px).roundToInt(), (at.top * ph + py).roundToInt()),
-                                dstSize = IntSize((at.width * pw).roundToInt(), (at.height * ph).roundToInt()),
-                                filterQuality = FilterQuality.Medium,
-                            )
-                        }
                     }
-                    if (lift > 0.01f && !lite) {
-                        // Light from above: a soft sheen across the top, brighter where the tile leans toward it.
-                        val glintX = size.width * (0.3f + leanY.value / 7f * 0.25f)
-                        val glint = RadialGradient(
-                            glintX, -size.height * 0.25f, size.width * 0.75f,
-                            Color.White.copy(alpha = 0.28f * lift).toArgb(), Color.Transparent.toArgb(), Shader.TileMode.CLAMP,
-                        )
-                        drawRect(ShaderBrush(ComposeShader(glint, shape, PorterDuff.Mode.DST_IN)), blendMode = BlendMode.Screen)
-                    }
-                    // A focused tile's rim catches a little more light.
-                    if (lift > 0.01f) drawImage(rim, dstSize = full, alpha = 0.08f * lift)
                 }
             })
         }
@@ -634,27 +665,46 @@ object TileFaces {
     private const val BATCH = 5
 }
 
+/**
+ * The face is baked once at [FACE_SS] times the screen size, then area-averaged down. The plate's
+ * continuous corner is a Path with only one pixel of AA when drawn 1:1; at 2x, four sub-samples
+ * per screen pixel turn that step into a smooth ramp, the same fix web80 applied to the artwork's
+ * curves and diagonals (2026-12-03). Nothing extra is drawn per frame: the tile still uploads one
+ * image.
+ */
+private const val FACE_SS = 2
+
 private fun tileFace(back: ImageBitmap, w: Int, h: Int, radius: Float, rimWidth: Float): ImageBitmap {
     val src = back.asAndroidBitmap()
-    // A BitmapShader scale is bilinear: it reads only a 2x2 neighbourhood, so shrinking a 640px
-    // picture to a ~340px tile skips most source pixels and leaves visible stairs on curves and
-    // diagonals. Fit it with an area average first, then draw 1:1 (owner's icons, 2026-12-03).
-    val fitted = if (src.width == w && src.height == h) src else boxFit(src, w, h)
-    val bitmap = createBitmap(w, h)
-    android.graphics.Canvas(bitmap).apply {
+    val sw = w * FACE_SS
+    val sh = h * FACE_SS
+    // Area-average the artwork to the supersampled canvas first: a 2x BitmapShader scale would
+    // again read only 2x2 source pixels and put the stairs back into the icon's curves.
+    val fitted = boxFit(src, sw, sh)
+    val rim = tileRim(sw, sh, radius * FACE_SS, rimWidth * FACE_SS, RIM_AT_REST)
+    val big = createBitmap(sw, sh)
+    android.graphics.Canvas(big).apply {
         val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             shader = BitmapShader(fitted, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         }
-        drawPath(smoothRectPath(Rect(0f, 0f, w.toFloat(), h.toFloat()), radius).asAndroidPath(), fill)
-        drawBitmap(tileRim(w, h, radius, rimWidth, RIM_AT_REST).asAndroidBitmap(), 0f, 0f, null)
+        drawPath(smoothRectPath(Rect(0f, 0f, sw.toFloat(), sh.toFloat()), radius * FACE_SS).asAndroidPath(), fill)
+        drawBitmap(rim.asAndroidBitmap(), 0f, 0f, null)
     }
-    return bitmap.frozen().asImageBitmap()
+    fitted.recycle()
+    // Fold the four sub-samples into each screen pixel. Premultiplied inside boxFit so the
+    // semi-transparent edge of the corner keeps its colour instead of turning dark.
+    val out = boxFit(big, w, h)
+    big.recycle()
+    return out.frozen().asImageBitmap()
 }
 
 /**
  * Area-averages [src] into a [w]x[h] bitmap: each destination pixel is the coverage-weighted mean
  * of the source pixels under it. Unlike a bilinear matrix scale this reads every source pixel, so
  * thin diagonal and curved detail survives the shrink instead of turning into stairs.
+ *
+ * Premultiplied: a transparent source pixel contributes coverage but no colour, so the
+ * anti-aliased edge of a shape keeps its hue when it is folded down.
  */
 private fun boxFit(src: Bitmap, w: Int, h: Int): Bitmap {
     val sw = src.width
@@ -680,19 +730,21 @@ private fun boxFit(src: Bitmap, w: Int, h: Int): Bitmap {
                     val wx = minOf(x1, sx + 1f) - maxOf(x0, sx.toFloat())
                     if (wx <= 0f) continue
                     val weight = wx * wy
-                    val c = pixels[sy * sw + sx]
-                    r += ((c shr 16) and 0xFF) * weight
-                    g += ((c shr 8) and 0xFF) * weight
-                    b += (c and 0xFF) * weight
-                    a += ((c ushr 24) and 0xFF) * weight
                     wt += weight
+                    val c = pixels[sy * sw + sx]
+                    val ca = ((c ushr 24) and 0xFF).toFloat()
+                    if (ca <= 0f) continue
+                    r += ((c shr 16) and 0xFF) * ca * weight
+                    g += ((c shr 8) and 0xFF) * ca * weight
+                    b += (c and 0xFF) * ca * weight
+                    a += ca * weight
                 }
             }
-            if (wt <= 0f) { out[y * w + x] = 0; continue }
+            if (wt <= 0f || a <= 0f) { out[y * w + x] = 0; continue }
             out[y * w + x] = (((a / wt + 0.5f).toInt().coerceIn(0, 255)) shl 24) or
-                (((r / wt + 0.5f).toInt().coerceIn(0, 255)) shl 16) or
-                (((g / wt + 0.5f).toInt().coerceIn(0, 255)) shl 8) or
-                ((b / wt + 0.5f).toInt().coerceIn(0, 255))
+                (((r / a + 0.5f).toInt().coerceIn(0, 255)) shl 16) or
+                (((g / a + 0.5f).toInt().coerceIn(0, 255)) shl 8) or
+                ((b / a + 0.5f).toInt().coerceIn(0, 255))
         }
     }
     return createBitmap(w, h).also { it.setPixels(out, 0, w, 0, 0, w, h) }

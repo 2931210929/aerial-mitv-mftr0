@@ -88,13 +88,17 @@ internal val rewritesLauncher: Boolean by lazy {
  */
 fun sourceEntry(context: Context, source: TvSource): AppEntry {
     val key = SOURCE_KEY_PREFIX + source.id
+    // The input's own name in the owner's library: its id is no file name (SourceIcons).
+    val alias = SourceIcons.name(source)
     val look = SourceLooks.of(source.id)
     val name = look?.name ?: look?.device?.let { context.getString(it.label) }
     // Home arranges its tiles on every move and hide; the art is made again only when it changes.
-    val made = SourceArt(look, source.label, source.deviceName, CustomIcons.stamp(key), TileArtFactory.W)
+    val made = SourceArt(look, source.label, source.deviceName, CustomIcons.stamp(key) + OwnerIcons.stamp(alias), TileArtFactory.W)
     val art = synchronized(sourceArt) { sourceArt[key]?.takeIf { it.first == made }?.second } ?: run {
         val custom = CustomIcons.load(key)
+        val owner = if (custom == null) OwnerIcons.load(alias) else null
         (if (custom != null) TileArtFactory.fromBanner(android.graphics.drawable.BitmapDrawable(android.content.res.Resources.getSystem(), custom))
+        else if (owner != null) TileArtFactory.fromBanner(android.graphics.drawable.BitmapDrawable(android.content.res.Resources.getSystem(), owner))
         // A chosen device's mark goes on alone, its name on the caption; a typed name still shows.
         else if (look?.device != null && look.name == null) TileArtFactory.forSource(source.kind, null, null, look.device)
         else if (name != null) TileArtFactory.forSource(source.kind, name, source.label, look?.device)
