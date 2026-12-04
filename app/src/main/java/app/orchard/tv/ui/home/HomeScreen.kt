@@ -105,8 +105,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
-import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /** The plate's distance from the bottom edge with no second row peeking: as from the sides. */
@@ -226,20 +224,12 @@ private class GridMetrics(screenW: Dp, screenH: Dp, val columns: Int, oneRow: Bo
     }
 
     /**
-     * How far down the rows reach: high enough that the row above the one in focus keeps clear of
+     * Where a row rests once you go down into the grid: the row above stays in view, its top under
      * the status pill (28 dp down, 34 tall). Four a row are tall enough that 37% of the screen put
      * that row over the pill; six still rest at 37%, five some 5 dp lower.
      */
     val restY = maxOf(screenH * 0.37f, RowAboveTop + pitchY)
     val screenH = screenH
-
-    /**
-     * Where the row in focus comes to rest once Home is down in the grid: a row above [restY]. The
-     * rows above it are cut away, so it takes the place of the row above instead of leaving a band
-     * of bare glass under the pill; the only gap left at the top is that strip (the owner,
-     * 2026-12-04).
-     */
-    val gridTop = restY - pitchY
 
     /**
      * How far the grid scrolls before the shelf has given way: the clock and the plate fade over
@@ -271,37 +261,20 @@ private class GridMetrics(screenW: Dp, screenH: Dp, val columns: Int, oneRow: Bo
 
     fun scrollFor(row: Int, rows: Int): Dp {
         if (row <= 0) return 0.dp
-        // The row in focus comes up to [gridTop], so the rows above it go off the top and are cut
-        // there: the space under the pill is the only gap left. Rows used to rest one row lower,
-        // which left a band of bare glass where the hidden row had been (the owner, 2026-12-04).
-        val wanted = topRowY + pitchY * row - gridTop
-        // A grid too short to fill the screen with its last row at [gridTop] stops at the end
-        // instead: scrolled further it would leave that band under the last row, and lifting the
-        // rows only to hide them would put the emptiness somewhere else. There the rows above stay
-        // in view, as in any list that has reached its end.
-        val end = topRowY + pitchY * (rows - 1) + tileH + 30.dp - screenH
-        val cap = end.coerceAtLeast(0.dp)
-        if (wanted <= cap) return wanted.coerceAtLeast(0.dp)
-        // The grid's end stops the focused row short of [gridTop], by a slice of a pitch — and the
-        // fixed cut then ran through the middle of the topmost surviving row, showing half a tile
-        // (the owner, 2026-12-04). Rest the row whole pitches past [gridTop] instead, so the cut
-        // lands in the 50 dp gap between rows again: the rows kept in view show whole, and the
-        // bands above and below never grow past where they already sit.
-        val over = wanted - cap
-        val aligned = minOf(
-            pitchY * ceil(over.value / pitchY.value),
-            pitchY * floor(footRoom.value / pitchY.value),
-        )
-        return (wanted - aligned.coerceAtLeast(0.dp)).coerceAtLeast(0.dp)
+        val wanted = topRowY + pitchY * row - restY
+        // The last rows cannot reach restY: stopping at the bottom edge (last row plus a margin)
+        // left them lower than the rows above, so the first row on screen sat below the pill and
+        // the gap above it grew as the focus went down (the owner, 2026-12-04). Stop at a whole
+        // row instead: the first one visible rests at restY - pitchY as anywhere else in the grid,
+        // and the last still clears the bottom edge, because the row spacing above the last one
+        // already leaves its room.
+        val restTop = restY - pitchY
+        val bottomClear = screenH - 30.dp
+        var k = 0
+        while (k < rows - 1 && restTop + pitchY * (rows - 1 - k) + tileH > bottomClear) k++
+        val aligned = topRowY + pitchY * k - restTop
+        return minOf(wanted, aligned).coerceAtLeast(0.dp)
     }
-
-    /**
-     * How far below [gridTop] the focused row may rest and still fit with its name: the name takes
-     * the same 70 dp the shelf's row keeps under it. The last row overshoots this by the end's
-     * 30 dp, so there the row takes the highest whole pitch that fits and the grid stops a little
-     * short of its end — bare glass at the foot of a finished list, not a half row at its top.
-     */
-    private val footRoom = screenH - gridTop - tileH - 70.dp
 }
 
 /** How long the screensaver waits for the wallpaper's film to move before playing its own. */
@@ -953,13 +926,13 @@ fun HomeScreen(
             // GPU draws every tile again under the panel each frame. Lite there once let the clock and
             // tiles fade out under the veil; Home looked gone behind the panel (issue #823), so they stay.
             //
-            // In the grid the rows above the one in focus are hidden outright: only the focused row
-            // and those below it are drawn. The cut starts at the top edge and slides down as Home
-            // scrolls in, settling 12 dp above where the focused row rests ([GridMetrics.gridTop]) —
-            // clear of the tile's 15% lift when focused. The row rests there itself, so what the cut
-            // takes is the row above and nothing else: no band of bare glass is left behind (the
-            // owner, 2026-12-04).
-            val cutTopPx = with(density) { (metrics.gridTop - 12.dp).toPx() }.coerceAtLeast(0f)
+            // In the grid, rows scrolled past used to leave their bottom edge at the top of the
+            // screen: only the window edge cut them, so the tail of a row already gone by sat on the
+            // clock. The cut sits halfway between the status pill's bottom (28 dp in, 34 tall) and
+            // the top of the row that rests, so the gap under the pill stays whole and the tail of
+            // any row above it is cut in that gap (the owner, 2026-12-04).
+            val rowAboveTop = metrics.restY - metrics.pitchY
+            val topCutPx = with(density) { ((62.dp + rowAboveTop) / 2f).toPx() }
             Box(Modifier.fillMaxSize()) {
             Box(
                 Modifier
@@ -1003,15 +976,12 @@ fun HomeScreen(
                     )
                 }
             }
-            // The tiles, cut above the row in focus: the clock above stays whole even when it sits high.
+            // The tiles, cut at topCutPx: the clock above stays whole even when it sits high.
             Box(
                 Modifier
                     .fillMaxSize()
                     .drawWithContent {
-                        // Read in draw, not composition: the cut slides down with the scroll.
-                        val cut = cutTopPx * (scroll.value / collapsePx).coerceIn(0f, 1f)
-                        if (cut <= 0f) drawContent()
-                        else clipRect(top = cut) { this@drawWithContent.drawContent() }
+                        clipRect(top = topCutPx) { this@drawWithContent.drawContent() }
                     }
                     .offset { IntOffset(0, -scroll.value.roundToInt()) },
             ) {
