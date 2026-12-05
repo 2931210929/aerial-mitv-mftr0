@@ -14,9 +14,12 @@ import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.database.ContentObserver
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
 import android.media.tv.TvInputManager
 import android.os.Build
+import androidx.annotation.RequiresApi
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -106,11 +109,14 @@ class HomeGuardService : AccessibilityService() {
     /** When an activity last came to the front; a player's menus and dialogs count as input. */
     private var pauseSaverWindowAt = Long.MIN_VALUE / 2
 
-    /** When the sampled sound was last active: playing video keeps it fresh, pausing stops it. */
+    /** When sound was last heard: playing video keeps it fresh, pausing stops it. */
     private var pauseSaverAudioAt = Long.MIN_VALUE / 2
 
     /** When the pause saver last fired, so a lost kick is retried a minute later, not each tick. */
     private var pauseSaverFiredAt = Long.MIN_VALUE / 2
+
+    /** When the held check last said why; one line a minute keeps the wait visible without spam. */
+    private var pauseSaverDiagAt = Long.MIN_VALUE / 2
 
     private val pauseSaverTick = object : Runnable {
         override fun run() {
@@ -119,6 +125,35 @@ class HomeGuardService : AccessibilityService() {
             pauseSaverCheck(audio)
             handler.postDelayed(this, PAUSE_SAVER_TICK_MS)
         }
+    }
+
+    // The tick samples only every 15 s: a video paused within that first quarter minute of playing
+    // was never heard (the owner's web100 test, 2026-12-05: quark opened, played, paused, and no
+    // sample landed inside), so the fallback thought nothing ever played there. The playback
+    // callback is event-driven and stamps on every media playback event; the public API hides the
+    // players' state, but a track starting or stopping is itself the event, and its moment is
+    // just the pause moment the idle count should run from. The 15 s isMusicActive sampling keeps
+    // covering the steady playing state between events. API 26+ (Android 8): below it the tick
+    // alone listens.
+    private var pauseSaverPlayback: AudioManager.AudioPlaybackCallback? = null
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun watchPlaybackEvents() {
+        val callback = object : AudioManager.AudioPlaybackCallback() {
+            override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
+                if (configs.any { it.audioAttributes.usage == AudioAttributes.USAGE_MEDIA }) {
+                    pauseSaverAudioAt = SystemClock.elapsedRealtime()
+                }
+            }
+        }
+        pauseSaverPlayback = callback
+        runCatching { getSystemService<AudioManager>()?.registerAudioPlaybackCallback(callback, handler) }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun stopWatchingPlaybackEvents() {
+        pauseSaverPlayback?.let { runCatching { getSystemService<AudioManager>()?.unregisterAudioPlaybackCallback(it) } }
+        pauseSaverPlayback = null
     }
 
     /** When the screen last lit, for take-overs that are really a wake (issue #111). */
@@ -1083,6 +1118,7 @@ class HomeGuardService : AccessibilityService() {
         CecSwitch.register(this)
         // The pause saver's own sampling and check; its settings guard the rest.
         handler.post(pauseSaverTick)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) watchPlaybackEvents()
         // The profile is in credential storage: only once unlocked.
         if (SystemClock.elapsedRealtime() < BOOT_WINDOW_MS && GuardSetup.isUserUnlocked(this) &&
             DeviceProfile.current(this).bootStockMs > 0
@@ -1504,6 +1540,8 @@ class HomeGuardService : AccessibilityService() {
         if (usageThread.isInitialized()) usageThread.value.quitSafely()
         handler.removeCallbacks(refreshHomesAfterPackageChange)
         handler.removeCallbacks(removeBanner)
+        handler.removeCallbacks(pauseSaverTick)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) stopWatchingPlaybackEvents()
         removeBanner.run()
         runCatching { unregisterReceiver(packageChanges) }
         runCatching { unregisterReceiver(screenOn) }
@@ -2555,32 +2593,63 @@ class HomeGuardService : AccessibilityService() {
 
     /**
      * The pause saver's check, each [PAUSE_SAVER_TICK_MS]: a foreground app that was playing and
-     * has stopped, with no key and no window of its own for the screensaver's own delay
+     * has stopped, with no key, no window of its own and no sound for the screensaver's own delay
      * ([AerialSettings.screensaverMinutes] — one timer, the owner asked, 2026-12-05), is covered
      * with Aerial's screensaver (see the pause saver block above). Sound still playing keeps
      * [pauseSaverAudioAt] fresh, so an app left playing is never taken for a paused one.
+     *
+     * The idle time is anchored at the last sound as well: the third-party players' pause keys
+     * pass the guard by (keys are filtered only on Home), so without the sound's freeze the idle
+     * count would run from when the app came up, not from the pause.
      */
     private fun pauseSaverCheck(audioNow: Boolean) {
         val minutes = AerialSettings.screensaverMinutes
-        if (!AerialSettings.pauseSaver || minutes <= 0 || screenOff || !GuardSetup.isUserUnlocked(this)) return
+        if (!AerialSettings.pauseSaver) return pauseSaverHold("the switch is off", audioNow)
+        if (minutes <= 0) return pauseSaverHold("the screensaver never starts", audioNow)
+        if (screenOff) return pauseSaverHold("the screen is off", audioNow)
+        if (!GuardSetup.isUserUnlocked(this)) return pauseSaverHold("the user is not unlocked", audioNow)
+        if (audioNow) return pauseSaverHold("sound still playing", audioNow)
         val now = SystemClock.elapsedRealtime()
         val lastInput = maxOf(pauseSaverKeyAt, pauseSaverWindowAt)
-        val idleFor = now - lastInput
-        if (idleFor < minutes * 60_000L) return
+        // Evidence it was really a player that just stopped: its sound was heard in the minute
+        // before the last input, the app never played for. An app idle with nothing ever played
+        // (and no other sound nearby) fails this.
+        if (pauseSaverAudioAt <= Long.MIN_VALUE / 4 || pauseSaverAudioAt < lastInput - 60_000L) {
+            return pauseSaverHold("no sound heard near the last input", audioNow)
+        }
+        val idleFor = now - maxOf(lastInput, pauseSaverAudioAt)
+        if (idleFor < minutes * 60_000L) return pauseSaverHold("still within the idle minutes", audioNow)
         // Aerial or its dream in front: the system's screensaver, or a kick that already landed.
         val front = lastWindow ?: return
         if (front.first == packageName || front.first in stockHomes || isInstaller(front.first)) return
         // The firmware's settings pages sit idle too, but nobody watches them with a video paused.
-        if (front.first.contains("settings", ignoreCase = true)) return
-        if (kidsPlaybackInFront()) return
-        // This is a player that has stopped: it was heard within a minute of the last input, and
-        // its sound is silent now. An app idle with nothing ever played fails the first part.
-        if (audioNow || pauseSaverAudioAt < lastInput - 60_000L) return
+        if (front.first.contains("settings", ignoreCase = true)) return pauseSaverHold("a settings page in front", audioNow)
+        if (kidsPlaybackInFront()) return pauseSaverHold("kids playback in front", audioNow)
         if (now - pauseSaverFiredAt < 60_000L) return
         pauseSaverFiredAt = now
         DiagLog.i("pause saver: ${front.first} paused with no input for ${idleFor / 60_000} min; covering it with the screensaver")
         MainActivity.pauseSaverKick?.invoke()
         goHome()
+    }
+
+    /**
+     * Once a minute while a plausible paused player sits in front, why the fallback held, so a
+     * stuck one can be told apart from an absent one (the owner's web99 test, 2026-12-05).
+     */
+    private fun pauseSaverHold(reason: String, audioNow: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        val front = lastWindow ?: return
+        if (front.first == packageName || front.first in stockHomes || isInstaller(front.first)) return
+        if (now - pauseSaverDiagAt < 60_000L) return
+        pauseSaverDiagAt = now
+        val lastInput = maxOf(pauseSaverKeyAt, pauseSaverWindowAt)
+        val idle = if (lastInput <= Long.MIN_VALUE / 4) "never seen input" else "idle ${(now - lastInput) / 1000}s"
+        val audio = when {
+            audioNow -> "active"
+            pauseSaverAudioAt <= Long.MIN_VALUE / 4 -> "never heard"
+            else -> "silent, heard ${(now - pauseSaverAudioAt) / 1000}s ago"
+        }
+        DiagLog.i("pause saver holds ($reason): minutes=${AerialSettings.screensaverMinutes} $idle front=${front.first} audio=$audio screenOff=$screenOff")
     }
 
     private fun goHome(woke: Boolean = false, reopenBoot: Boolean = false) {
