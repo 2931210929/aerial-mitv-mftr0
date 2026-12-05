@@ -236,6 +236,18 @@ object AerialSettings {
 
     val screensaverChoices = listOf(2, 5, 10, 20, NEVER)
 
+    /**
+     * Minutes after which a video app that has stopped playing is covered with the screensaver
+     * (2026-12-05, the owner's request). A player holds the keep-screen-on flag while paused, so
+     * neither the system's screensaver nor the screen-off can come up over the frozen picture (the
+     * guard's log, MiTV-MFTR0: "screen_saver drop for mKeepScreenOnEnable true"). The guard watches
+     * for an app whose sound has gone quiet and whose remote has been idle this long, and covers it
+     * from Home. [NEVER] leaves the player on screen.
+     */
+    var pauseSaverMinutes by mutableStateOf(DEFAULT_PAUSE_SAVER_MINUTES); private set
+
+    val pauseSaverChoices = listOf(NEVER, 3, 5, 10, 15, 20)
+
     /** Which of Apple's files the aerial screensaver plays; Auto is the best this TV decodes (issues #198, #217). */
     var aerialQuality by mutableStateOf(AerialQuality.Auto); private set
 
@@ -247,6 +259,7 @@ object AerialSettings {
     /** Draw the lighter interface (see [Effects]). */
     val lite: Boolean get() = effects == Effects.Lite || (effects == Effects.Auto && lowEnd)
     private const val DEFAULT_SCREENSAVER_MINUTES = 5
+    private const val DEFAULT_PAUSE_SAVER_MINUTES = 5
 
     val HOME_COLUMNS = 4..6
     private const val DEFAULT_HOME_COLUMNS = 5
@@ -297,6 +310,7 @@ object AerialSettings {
         }
         backStartsScreensaver = prefs.getBoolean("back_starts_screensaver", true)
         screensaverMinutes = prefs.getInt("screensaver_minutes", DEFAULT_SCREENSAVER_MINUTES)
+        pauseSaverMinutes = prefs.getInt("pause_saver_minutes", DEFAULT_PAUSE_SAVER_MINUTES)
         aerialQuality = AerialQuality.of(prefs.getString("aerial_quality", null))
         effects = Effects.of(prefs.getString("effects", null))
         lowEnd = DeviceClass.lowEnd(app)
@@ -453,6 +467,11 @@ object AerialSettings {
         screensaverMinutes = minutes
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putInt("screensaver_minutes", minutes) }
         GuardSetup.setSystemScreensaverOff(app, minutes == NEVER)
+    }
+
+    fun choosePauseSaverMinutes(minutes: Int) {
+        pauseSaverMinutes = minutes
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putInt("pause_saver_minutes", minutes) }
     }
 
     fun chooseCecSwitch(on: Boolean) {

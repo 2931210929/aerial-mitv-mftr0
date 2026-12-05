@@ -280,6 +280,7 @@ class MainActivity : ComponentActivity() {
         }
         DiagLog.init(this)
         DiagLog.i("onCreate ${intent.action} restored=${savedInstanceState != null}; ${DiagLog.device()}")
+        pauseSaverKick = ::onPauseSaverKick
         hideSystemBars()
         // Unlocked at power-on: what the system kept. Unlocked under the locked window: nothing to
         // restore, and this is the boot's first real start.
@@ -438,6 +439,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        pauseSaverKick = null
         if (locked) runCatching { unregisterReceiver(unlocked) }
         runCatching { unregisterReceiver(screenOnReceiver) }
         runCatching { unregisterReceiver(externalAppsReceiver) }
@@ -837,6 +839,25 @@ class MainActivity : ComponentActivity() {
     private val releaseScreen = Runnable { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
 
     /**
+     * The guard's pause saver arrived: a paused video app has sat idle for the chosen minutes and
+     * Home is coming back over it. The screensaver starts as soon as Home is resumed — at once when
+     * it already is, else from [resumeWork] (2026-12-05, the owner's request).
+     */
+    private var pendingPauseSaver = false
+    private fun onPauseSaverKick() {
+        pendingPauseSaver = true
+        if (vm.resumed) idleHandler.post { runPendingPauseSaver() }
+    }
+    private fun runPendingPauseSaver() {
+        if (!pendingPauseSaver || !vm.resumed || locked) return
+        pendingPauseSaver = false
+        if (!vm.screensaverVisible) {
+            DiagLog.i("the pause saver's idle time is up; covering the paused app with the screensaver")
+            startScreensaver(asked = false)
+        }
+    }
+
+    /**
      * When Aerial last asked the system for its dream. The dream's starter closes at once and Home
      * resumes; a dream that shows pauses it again within a moment. Hisense VIDAA (MT9655, Android
      * 14, issue #525; T963D4, Android 11, issue #533) never shows it, so Home stayed in front, its
@@ -1146,6 +1167,8 @@ class MainActivity : ComponentActivity() {
         restartIdleTimer()
         GuardSetup.setHomeInFront(this, true)
         HomeGuardService.onAerialResumed(this)
+        // The pause saver kicked while Home was coming back: cover the paused app at once.
+        if (pendingPauseSaver) idleHandler.post { runPendingPauseSaver() }
         Updates.onHomeResumed()
         vm.refreshSystem()
         // Same as startWork: Home is in front again, so the next dealt picture may be shown.
@@ -1416,6 +1439,13 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        /**
+         * The guard's pause saver hands its kick here: a video app has sat paused with no input for
+         * the chosen minutes, and Home, brought back in front, starts the screensaver at once
+         * (2026-12-05, the owner's request). Set while Home is created, cleared when it is gone.
+         */
+        var pauseSaverKick: (() -> Unit)? = null
+
         /** How long the film waits for Aerial to come back from Home's bounce (MFTR0: 120-290 ms). */
         private const val HOME_BOUNCE_MS = 500L
 

@@ -185,6 +185,13 @@ class PhoneServer private constructor(
                     }
                     json(state().put("saved", known))
                 }
+                session.method == Method.POST && path == "/api/pausesaver" -> {
+                    // Minutes after which a paused video app is covered with the screensaver; 0 is never.
+                    val min = form(session)["min"]?.toIntOrNull() ?: -1
+                    val known = min in AerialSettings.pauseSaverChoices
+                    if (known) onMain { AerialSettings.choosePauseSaverMinutes(min) }
+                    json(state().put("saved", known))
+                }
                 session.method == Method.POST && path == "/api/focus" -> {
                     val style = FocusStyle.of(form(session)["style"])
                     onMain { AerialSettings.chooseFocusStyle(style) }
@@ -353,6 +360,7 @@ class PhoneServer private constructor(
             .put("showWeather", AerialSettings.showWeather)
             .put("screensaverClock", AerialSettings.screensaverClock)
             .put("screensaverCaption", AerialSettings.screensaverCaption)
+            .put("pauseSaver", AerialSettings.pauseSaverMinutes)
             .put("wallpapers", list)
             .put("apps", JSONArray().apply {
                 // Pinned inputs first, then apps by the name Home shows. [default] is the name a

@@ -91,6 +91,36 @@ class HomeGuardService : AccessibilityService() {
 
     private val handler = Handler(Looper.getMainLooper())
 
+    // ---- The pause saver ----
+    // A video app that sits paused with no input is covered with the screensaver (2026-12-05, the
+    // owner's request). A paused player keeps the keep-screen-on flag, which holds off both the
+    // system's screensaver and the screen-off (the guard's log on MiTV-MFTR0: "screen_saver drop
+    // for mKeepScreenOnEnable true"), so the frozen picture stayed lit until the owner turned the
+    // TV off by hand. The guard watches for an app whose sound has gone quiet and whose remote has
+    // been idle for the chosen minutes, brings Home back and hands it the kick that starts the
+    // screensaver over the paused picture (MainActivity.pauseSaverKick).
+
+    /** When the last key arrived, volume keys too: any input holds the pause saver off. */
+    private var pauseSaverKeyAt = Long.MIN_VALUE / 2
+
+    /** When an activity last came to the front; a player's menus and dialogs count as input. */
+    private var pauseSaverWindowAt = Long.MIN_VALUE / 2
+
+    /** When the sampled sound was last active: playing video keeps it fresh, pausing stops it. */
+    private var pauseSaverAudioAt = Long.MIN_VALUE / 2
+
+    /** When the pause saver last fired, so a lost kick is retried a minute later, not each tick. */
+    private var pauseSaverFiredAt = Long.MIN_VALUE / 2
+
+    private val pauseSaverTick = object : Runnable {
+        override fun run() {
+            val audio = runCatching { getSystemService<AudioManager>()?.isMusicActive ?: false }.getOrDefault(false)
+            if (audio) pauseSaverAudioAt = SystemClock.elapsedRealtime()
+            pauseSaverCheck(audio)
+            handler.postDelayed(this, PAUSE_SAVER_TICK_MS)
+        }
+    }
+
     /** When the screen last lit, for take-overs that are really a wake (issue #111). */
     private var screenOnAt = Long.MIN_VALUE / 2
 
@@ -1051,6 +1081,8 @@ class HomeGuardService : AccessibilityService() {
         watchUiBoost()
         watchRunningPackage()
         CecSwitch.register(this)
+        // The pause saver's own sampling and check; its settings guard the rest.
+        handler.post(pauseSaverTick)
         // The profile is in credential storage: only once unlocked.
         if (SystemClock.elapsedRealtime() < BOOT_WINDOW_MS && GuardSetup.isUserUnlocked(this) &&
             DeviceProfile.current(this).bootStockMs > 0
@@ -1707,6 +1739,7 @@ class HomeGuardService : AccessibilityService() {
     override fun onKeyEvent(event: KeyEvent): Boolean {
         keySeen = true
         if (event.keyCode !in VOLUME_KEYS) keyAtElapsed = SystemClock.elapsedRealtime()
+        pauseSaverKeyAt = SystemClock.elapsedRealtime()
         if (!GuardSetup.isUserUnlocked(this)) return false
         if (event.keyCode in VOLUME_KEYS) {
             return if (filteringForCecOnly || (isDefaultHome() && defaultHomeNeedsHomeFilter)) {
@@ -2098,6 +2131,7 @@ class HomeGuardService : AccessibilityService() {
         val before = lastWindow?.first
         if (isActivity(pkg, cls)) {
             lastWindow = pkg to cls
+            pauseSaverWindowAt = SystemClock.elapsedRealtime()
             if (!CecHome.active(this, pkg)) {
                 lastCecHomeUp = Long.MIN_VALUE / 2
                 handler.removeCallbacks(cecHomeHold)
@@ -2519,6 +2553,35 @@ class HomeGuardService : AccessibilityService() {
         return performGlobalAction(GLOBAL_ACTION_HOME)
     }
 
+    /**
+     * The pause saver's check, each [PAUSE_SAVER_TICK_MS]: a foreground app that was playing and
+     * has stopped, with no key and no window of its own for the chosen minutes, is covered with
+     * Aerial's screensaver (see the pause saver block above). Sound still playing keeps
+     * [pauseSaverAudioAt] fresh, so an app left playing is never taken for a paused one.
+     */
+    private fun pauseSaverCheck(audioNow: Boolean) {
+        val minutes = AerialSettings.pauseSaverMinutes
+        if (minutes <= 0 || screenOff || !GuardSetup.isUserUnlocked(this)) return
+        val now = SystemClock.elapsedRealtime()
+        val lastInput = maxOf(pauseSaverKeyAt, pauseSaverWindowAt)
+        val idleFor = now - lastInput
+        if (idleFor < minutes * 60_000L) return
+        // Aerial or its dream in front: the system's screensaver, or a kick that already landed.
+        val front = lastWindow ?: return
+        if (front.first == packageName || front.first in stockHomes || isInstaller(front.first)) return
+        // The firmware's settings pages sit idle too, but nobody watches them with a video paused.
+        if (front.first.contains("settings", ignoreCase = true)) return
+        if (kidsPlaybackInFront()) return
+        // This is a player that has stopped: it was heard within a minute of the last input, and
+        // its sound is silent now. An app idle with nothing ever played fails the first part.
+        if (audioNow || pauseSaverAudioAt < lastInput - 60_000L) return
+        if (now - pauseSaverFiredAt < 60_000L) return
+        pauseSaverFiredAt = now
+        DiagLog.i("pause saver: ${front.first} paused with no input for ${idleFor / 60_000} min; covering it with the screensaver")
+        MainActivity.pauseSaverKick?.invoke()
+        goHome()
+    }
+
     private fun goHome(woke: Boolean = false, reopenBoot: Boolean = false) {
         if (!GuardSetup.isUserUnlocked(this)) return
         // Starting an activity can light the screen: on OPPO K9 the TV came back on by itself a few
@@ -2640,6 +2703,9 @@ class HomeGuardService : AccessibilityService() {
         private const val JMGO_TV = "com.jmgo.tv"
         private const val FOREGROUND_POLL_MS = 1_000L
         private const val FOREGROUND_LOOKBACK_MS = 10_000L
+
+        /** How often the pause saver samples the sound and checks its idle time. */
+        private const val PAUSE_SAVER_TICK_MS = 15_000L
         /** How far back to look for the front when no window has been seen; see frontByUsage. */
         private const val UNKNOWN_FRONT_LOOKBACK_MS = 6 * 60 * 60 * 1000L
         private const val DOUBLE_HOME_MS = 400L
