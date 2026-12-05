@@ -474,6 +474,14 @@ fun WallpaperSheet(
                         },
                         AerialSettings.screensaverMinutes, AerialSettings::chooseScreensaverMinutes,
                     )
+                    // A paused player holds the keep-screen-on flag, so the TV's own screensaver
+                    // and screen-off never reach the frozen picture (MiTV-MFTR0, 2026-12-05); the
+                    // guard covers it from Home after the same delay chosen above, when asked.
+                    Choices(
+                        R.string.ss_pause, stringResource(R.string.ss_pause_hint), note,
+                        listOf(true to R.string.ss_pause_on, false to R.string.ss_pause_off),
+                        AerialSettings.pauseSaver, AerialSettings::choosePauseSaver,
+                    )
                     Choices(
                         R.string.ss_back, stringResource(R.string.ss_back_choice_hint), note,
                         listOf(true to R.string.ss_back_on, false to R.string.ss_back_off),

@@ -2555,13 +2555,14 @@ class HomeGuardService : AccessibilityService() {
 
     /**
      * The pause saver's check, each [PAUSE_SAVER_TICK_MS]: a foreground app that was playing and
-     * has stopped, with no key and no window of its own for the chosen minutes, is covered with
-     * Aerial's screensaver (see the pause saver block above). Sound still playing keeps
+     * has stopped, with no key and no window of its own for the screensaver's own delay
+     * ([AerialSettings.screensaverMinutes] — one timer, the owner asked, 2026-12-05), is covered
+     * with Aerial's screensaver (see the pause saver block above). Sound still playing keeps
      * [pauseSaverAudioAt] fresh, so an app left playing is never taken for a paused one.
      */
     private fun pauseSaverCheck(audioNow: Boolean) {
-        val minutes = AerialSettings.pauseSaverMinutes
-        if (minutes <= 0 || screenOff || !GuardSetup.isUserUnlocked(this)) return
+        val minutes = AerialSettings.screensaverMinutes
+        if (!AerialSettings.pauseSaver || minutes <= 0 || screenOff || !GuardSetup.isUserUnlocked(this)) return
         val now = SystemClock.elapsedRealtime()
         val lastInput = maxOf(pauseSaverKeyAt, pauseSaverWindowAt)
         val idleFor = now - lastInput
