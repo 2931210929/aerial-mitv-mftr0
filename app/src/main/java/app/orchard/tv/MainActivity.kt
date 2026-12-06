@@ -854,6 +854,9 @@ class MainActivity : ComponentActivity() {
      */
     private var pauseSaverReturnPkg: String? = null
 
+    /** The covered player's own activity (see [pauseSaverPendingCls]); the wake starts it directly. */
+    private var pauseSaverReturnCls: String? = null
+
     private fun onPauseSaverKick(pkg: String) {
         pauseSaverPendingPkg = pkg
         if (vm.resumed) idleHandler.post { runPendingPauseSaver() }
@@ -862,6 +865,8 @@ class MainActivity : ComponentActivity() {
         val pkg = pauseSaverPendingPkg ?: return
         if (!vm.resumed || locked) return
         pauseSaverPendingPkg = null
+        pauseSaverReturnCls = pauseSaverPendingCls
+        pauseSaverPendingCls = null
         pauseSaverReturnPkg = pkg
         if (!vm.screensaverVisible) {
             DiagLog.i("the pause saver's idle time is up; covering the paused app with the screensaver")
@@ -873,6 +878,22 @@ class MainActivity : ComponentActivity() {
     private fun returnToPausedApp() {
         val pkg = pauseSaverReturnPkg ?: return
         pauseSaverReturnPkg = null
+        // The player's own activity first, by component: its task is the paused picture. Starting
+        // it brings that task up as it was — the launcher route cannot do this for a player that
+        // hosts another app's playback (OK兔's Xiaomi player has no launch intent, and starting
+        // the app that opened it lands on that app's home page instead, 2026-12-06).
+        val cls = pauseSaverReturnCls
+        pauseSaverReturnCls = null
+        if (cls != null) {
+            val direct = Intent().setClassName(pkg, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                startActivity(direct)
+                DiagLog.i("pause saver: back to the paused $pkg/$cls after the screensaver")
+                return
+            } catch (e: Exception) {
+                DiagLog.i("pause saver: $pkg/$cls cannot be started directly (${e.javaClass.simpleName}); trying $pkg's launcher")
+            }
+        }
         val launch = runCatching {
             packageManager.getLeanbackLaunchIntentForPackage(pkg) ?: packageManager.getLaunchIntentForPackage(pkg)
         }.getOrNull()
@@ -1011,7 +1032,10 @@ class MainActivity : ComponentActivity() {
         idleHandler.removeCallbacks(releaseScreen)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (woken && pauseSaverReturnPkg != null) returnToPausedApp()
-        else if (!woken) pauseSaverReturnPkg = null // a screensaver that ended on its own: no return
+        else if (!woken) { // a screensaver that ended on its own: no return
+            pauseSaverReturnPkg = null
+            pauseSaverReturnCls = null
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -1496,6 +1520,15 @@ class MainActivity : ComponentActivity() {
          * MainActivity comes up next picks this up from [app.orchard.tv.MainActivity.resumeWork].
          */
         @Volatile var pauseSaverPendingPkg: String? = null
+
+        /**
+         * The paused player's own activity, as the usage stats recorded it, for the wake's return.
+         * The player that hosts another app's playback has no launch intent (OK兔's, 2026-12-06),
+         * so the return falls back to the app the viewer opened — which lands on its home page.
+         * Starting the recorded activity by component brings its task, and the paused picture,
+         * back instead. Null for a player launched by its own launcher.
+         */
+        @Volatile var pauseSaverPendingCls: String? = null
 
         /** How long the film waits for Aerial to come back from Home's bounce (MFTR0: 120-290 ms). */
         private const val HOME_BOUNCE_MS = 500L

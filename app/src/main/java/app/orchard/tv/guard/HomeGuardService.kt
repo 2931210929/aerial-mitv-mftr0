@@ -723,6 +723,26 @@ class HomeGuardService : AccessibilityService() {
     }.getOrNull()
 
     /**
+     * The activity of [pkg] the usage stats last saw resumed, so the wake can start it by
+     * component: the player that hosts another app's playback cannot be launched, but its own
+     * activity — the one showing the paused picture — can be brought back with its task
+     * (2026-12-06, OK兔: the fallback app lands on its home page, not the video).
+     */
+    private fun lastResumedCls(pkg: String): String? = runCatching {
+        val now = System.currentTimeMillis()
+        val usm = getSystemService<UsageStatsManager>() ?: return null
+        val events = UsageFront.queryEvents(usm, now - 60 * 60_000L, now) ?: return null
+        val event = UsageEvents.Event()
+        var cls: String? = null
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED && event.packageName == pkg &&
+                !event.className.isNullOrBlank()) cls = event.className
+        }
+        cls
+    }.getOrNull()
+
+    /**
      * The kids app holds its task through standby and the firmware restores it over Home at a
      * wake, so the last programme's frame showed before Home did (the owner, 2026-12-02). Its
      * process can be put away by a third party (verified on MiTV-MFTR0); the player's cannot, it
@@ -2671,14 +2691,17 @@ class HomeGuardService : AccessibilityService() {
         // brings that app back to its paused picture instead of leaving them on Home (owner, 2026-12-06).
         // The package is parked on the companion first, so a Home rebuilt at this very moment
         // (the firmware did exactly that in the OK兔 test) still picks it up on resume. A player
-        // that hosts another app's playback has no launch intent (OK兔's, again) — hand back the
-        // app the viewer opened instead, so the wake does not strand them on Home.
+        // that hosts another app's playback has no launch intent (OK兔's, again) — hand back its
+        // own recorded activity, started by component, with the app the viewer opened as the
+        // fallback, so the wake does not strand them on Home or on the app's first page.
         val frontPkg = front.first
+        val backCls = if (launchable(frontPkg)) null else lastResumedCls(frontPkg)
         val backTo = if (launchable(frontPkg)) frontPkg
             else launchableAppBefore(frontPkg)?.also {
-                DiagLog.i("pause saver: $frontPkg has no launch intent; the wake will return to $it")
+                DiagLog.i("pause saver: $frontPkg has no launch intent; the wake will try ${backCls ?: "its last activity"}, else return to $it")
             } ?: frontPkg
         MainActivity.pauseSaverPendingPkg = backTo
+        MainActivity.pauseSaverPendingCls = backCls
         MainActivity.pauseSaverKick?.invoke(backTo)
         goHome()
     }
