@@ -687,6 +687,41 @@ class HomeGuardService : AccessibilityService() {
         return front in kidsPlayback
     }
 
+    /** Whether the package can be brought to the front at all: it has a launcher of some kind. */
+    private fun launchable(pkg: String): Boolean = runCatching {
+        packageManager.getLeanbackLaunchIntentForPackage(pkg) != null ||
+                packageManager.getLaunchIntentForPackage(pkg) != null
+    }.getOrDefault(false)
+
+    /**
+     * The launcher-visible app the viewer was in before the paused player took the screen. A
+     * player that merely hosts another app's playback has no launch intent of its own (OK兔's
+     * picture lives in the Xiaomi player, 2026-12-06), so the wake's return would find nothing to
+     * launch; the app they actually opened is the most recent resumed activity before [pkg] that
+     * can be launched. Null when none shows up within the hour.
+     */
+    private fun launchableAppBefore(pkg: String): String? = runCatching {
+        val now = System.currentTimeMillis()
+        val usm = getSystemService<UsageStatsManager>() ?: return null
+        val events = UsageFront.queryEvents(usm, now - 60 * 60_000L, now) ?: return null
+        val event = UsageEvents.Event()
+        val seen = ArrayDeque<String>()
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED &&
+                event.packageName != pkg && seen.lastOrNull() != event.packageName) {
+                seen.addLast(event.packageName)
+                if (seen.size > 40) seen.removeFirst()
+            }
+        }
+        for (candidate in seen.asReversed()) {
+            if (candidate == pkg || candidate == packageName || candidate in stockHomes ||
+                isInstaller(candidate) || candidate.contains("settings", ignoreCase = true)) continue
+            if (launchable(candidate)) return candidate
+        }
+        null
+    }.getOrNull()
+
     /**
      * The kids app holds its task through standby and the firmware restores it over Home at a
      * wake, so the last programme's frame showed before Home did (the owner, 2026-12-02). Its
@@ -2635,9 +2670,16 @@ class HomeGuardService : AccessibilityService() {
         // Hand the player's package over with the kick: when the viewer wakes the screensaver, Home
         // brings that app back to its paused picture instead of leaving them on Home (owner, 2026-12-06).
         // The package is parked on the companion first, so a Home rebuilt at this very moment
-        // (the firmware did exactly that in the OK兔 test) still picks it up on resume.
-        MainActivity.pauseSaverPendingPkg = front.first
-        MainActivity.pauseSaverKick?.invoke(front.first)
+        // (the firmware did exactly that in the OK兔 test) still picks it up on resume. A player
+        // that hosts another app's playback has no launch intent (OK兔's, again) — hand back the
+        // app the viewer opened instead, so the wake does not strand them on Home.
+        val frontPkg = front.first
+        val backTo = if (launchable(frontPkg)) frontPkg
+            else launchableAppBefore(frontPkg)?.also {
+                DiagLog.i("pause saver: $frontPkg has no launch intent; the wake will return to $it")
+            } ?: frontPkg
+        MainActivity.pauseSaverPendingPkg = backTo
+        MainActivity.pauseSaverKick?.invoke(backTo)
         goHome()
     }
 
