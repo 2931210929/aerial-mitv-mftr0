@@ -10,6 +10,10 @@
 
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- To bring a paused player's task back to the front untouched: the pause saver's wake does
+         not re-launch the player (a bare intent makes OK兔's detail page show its error page),
+         it moves the task as it is (a normal-permission call; the launcher sees every task). -->
+    <uses-permission android:name="android.permission.REORDER_TASKS" />
     <!-- Only to read the Wi-Fi network name. Granted over adb by tools/install.sh, never prompted. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"
         tools:ignore="CoarseFineLocation" />

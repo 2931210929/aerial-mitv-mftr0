@@ -2750,6 +2750,7 @@ class HomeGuardService : AccessibilityService() {
             } ?: frontPkg
         MainActivity.pauseSaverPendingPkg = backTo
         MainActivity.pauseSaverPendingCls = backCls
+        MainActivity.pauseSaverPendingHost = frontPkg
         MainActivity.pauseSaverKick?.invoke(backTo)
         goHome()
     }
