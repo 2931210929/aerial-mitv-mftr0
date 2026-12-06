@@ -894,17 +894,8 @@ class MainActivity : ComponentActivity() {
         // landed on its home page instead of the video. The launcher is allowed to see every
         // recent task and to move one to the front, which touches nothing inside the app.
         if (moveTaskWithPlayerToFront(pkg, host, cls)) return
-        // The player's own activity by component, when the task route found nothing to move.
-        if (cls != null) {
-            val direct = Intent().setClassName(pkg, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            try {
-                startActivity(direct)
-                DiagLog.i("pause saver: back to the paused $pkg/$cls after the screensaver")
-                return
-            } catch (e: Exception) {
-                DiagLog.i("pause saver: $pkg/$cls cannot be started directly (${e.javaClass.simpleName}); trying $pkg's launcher")
-            }
-        }
+        // The launcher of the opening app: usable, though a hosting player's video is not in it —
+        // the bare component start before it showed an error page, so it went (2026-12-06).
         val launch = runCatching {
             packageManager.getLeanbackLaunchIntentForPackage(pkg) ?: packageManager.getLaunchIntentForPackage(pkg)
         }.getOrNull()
@@ -917,18 +908,23 @@ class MainActivity : ComponentActivity() {
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching {
             startActivity(launch)
-            DiagLog.i("pause saver: back to the paused $pkg after the screensaver")
+            DiagLog.i("pause saver: back to the launcher of $pkg after the screensaver")
         }.onFailure { DiagLog.e("pause saver: could not return to $pkg", it) }
     }
 
     /**
      * Finds the paused player's task among the recents and moves it to the front untouched; true
      * when moved. Matching prefers the recorded activity ([cls]) at the task's top or base, and
-     * either package ([pkg] the opening app, [host] the player that held the screen).
+     * either package ([pkg] the opening app, [host] the player that held the screen). When no
+     * task matches, the whole recent list is logged once — is the list empty, is the player
+     * excluded from it (kids apps often are), or is the match itself wrong (2026-12-07, OK兔).
      */
     private fun moveTaskWithPlayerToFront(pkg: String, host: String?, cls: String?): Boolean {
         val am = getSystemService<ActivityManager>() ?: return false
-        val tasks = runCatching { am.getRecentTasks(64, 0) }.getOrNull() ?: return false
+        val tasks = runCatching { am.getRecentTasks(64, 0) }.getOrNull() ?: run {
+            DiagLog.i("pause saver: getRecentTasks threw; no task route")
+            return false
+        }
         val pkgs = buildSet { add(pkg); host?.let(::add) }
         val task = tasks.firstOrNull { t ->
             val comp = t.baseIntent?.component ?: return@firstOrNull false
@@ -939,7 +935,14 @@ class MainActivity : ComponentActivity() {
             }
             true
         } ?: run {
-            DiagLog.i("pause saver: no recent task of ${pkgs.joinToString()} to move; trying a launch instead")
+            val listed = tasks.take(8).joinToString("; ") { t ->
+                val base = t.baseIntent?.component?.toShortString() ?: "?"
+                val top = if (Build.VERSION.SDK_INT >= 29) t.topActivity?.toShortString() else null
+                if (top != null) "$base top $top" else base
+            }
+            val running = runCatching { am.getRunningTasks(8) }.getOrNull().orEmpty()
+            val runningShown = running.joinToString("; ") { it.topActivity?.toShortString() ?: "?" }
+            DiagLog.i("pause saver: no recent task of ${pkgs.joinToString()}; recents=${tasks.size} [$listed] running=${running.size} [$runningShown]; trying a launch instead")
             return false
         }
         return runCatching {
