@@ -2634,6 +2634,9 @@ class HomeGuardService : AccessibilityService() {
         DiagLog.i("pause saver: ${front.first} paused with no input for ${idleFor / 60_000} min; covering it with the screensaver")
         // Hand the player's package over with the kick: when the viewer wakes the screensaver, Home
         // brings that app back to its paused picture instead of leaving them on Home (owner, 2026-12-06).
+        // The package is parked on the companion first, so a Home rebuilt at this very moment
+        // (the firmware did exactly that in the OK兔 test) still picks it up on resume.
+        MainActivity.pauseSaverPendingPkg = front.first
         MainActivity.pauseSaverKick?.invoke(front.first)
         goHome()
     }

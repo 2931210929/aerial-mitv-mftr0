@@ -840,26 +840,29 @@ class MainActivity : ComponentActivity() {
 
     /**
      * The guard's pause saver arrived: a paused video app has sat idle for the chosen minutes and
-     * Home is coming back over it. The screensaver starts as soon as Home is resumed — at once when
-     * it already is, else from [resumeWork] (2026-12-05, the owner's request).
+     * Home is coming back over it. The package waits in [pauseSaverPendingPkg] on the companion —
+     * it must survive this instance being rebuilt — and the screensaver starts as soon as some
+     * MainActivity is resumed: at once when this one already is, else from [resumeWork]
+     * (2026-12-05, the owner's request).
      */
-    private var pendingPauseSaver = false
-
     /**
      * The player the pause saver covered. Waking that screensaver returns here instead of staying
      * on Home, so the viewer resumes the paused video where they left it (owner, 2026-12-06). A
-     * plain Home screensaver has no package and behaves as before.
+     * plain Home screensaver has no package and behaves as before. Set when this instance consumes
+     * [pauseSaverPendingPkg]; this instance is the one whose screensaver will be woken, so the
+     * instance scope is right for it.
      */
     private var pauseSaverReturnPkg: String? = null
 
     private fun onPauseSaverKick(pkg: String) {
-        pendingPauseSaver = true
-        pauseSaverReturnPkg = pkg
+        pauseSaverPendingPkg = pkg
         if (vm.resumed) idleHandler.post { runPendingPauseSaver() }
     }
     private fun runPendingPauseSaver() {
-        if (!pendingPauseSaver || !vm.resumed || locked) return
-        pendingPauseSaver = false
+        val pkg = pauseSaverPendingPkg ?: return
+        if (!vm.resumed || locked) return
+        pauseSaverPendingPkg = null
+        pauseSaverReturnPkg = pkg
         if (!vm.screensaverVisible) {
             DiagLog.i("the pause saver's idle time is up; covering the paused app with the screensaver")
             startScreensaver(asked = false)
@@ -1203,8 +1206,9 @@ class MainActivity : ComponentActivity() {
         restartIdleTimer()
         GuardSetup.setHomeInFront(this, true)
         HomeGuardService.onAerialResumed(this)
-        // The pause saver kicked while Home was coming back: cover the paused app at once.
-        if (pendingPauseSaver) idleHandler.post { runPendingPauseSaver() }
+        // The pause saver kicked while Home was coming back — maybe being rebuilt: cover the
+        // paused app at once, from whatever instance resumed.
+        if (pauseSaverPendingPkg != null) idleHandler.post { runPendingPauseSaver() }
         Updates.onHomeResumed()
         vm.refreshSystem()
         // Same as startWork: Home is in front again, so the next dealt picture may be shown.
@@ -1483,6 +1487,15 @@ class MainActivity : ComponentActivity() {
          * created, cleared when it is gone.
          */
         var pauseSaverKick: ((String) -> Unit)? = null
+
+        /**
+         * The player package the pause saver handed over, waiting for a resumed MainActivity to
+         * cover it with the screensaver. It lives here, not on the instance: the firmware can
+         * rebuild Home at the very moment the kick lands (2026-12-06, the OK兔 test — the old
+         * instance's flag died with it and the screensaver never started), and whichever
+         * MainActivity comes up next picks this up from [app.orchard.tv.MainActivity.resumeWork].
+         */
+        @Volatile var pauseSaverPendingPkg: String? = null
 
         /** How long the film waits for Aerial to come back from Home's bounce (MFTR0: 120-290 ms). */
         private const val HOME_BOUNCE_MS = 500L
