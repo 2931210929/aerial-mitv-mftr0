@@ -112,6 +112,30 @@ class HomeGuardService : AccessibilityService() {
     /** When sound was last heard: playing video keeps it fresh, pausing stops it. */
     private var pauseSaverAudioAt = Long.MIN_VALUE / 2
 
+    /** The prefs the audio stamp survives a process rebuild in (the firmware rebuilds Home freely). */
+    private val guardPrefs by lazy { getSharedPreferences("aerial_guard", Context.MODE_PRIVATE) }
+
+    /** When the stamp was last written to prefs; playing video stamps every event, so throttle. */
+    private var pauseSaverAudioWrittenAt = Long.MIN_VALUE / 2
+
+    /** Whether the playback list had a media track in it, to catch the event where it stopped. */
+    private var pauseSaverMediaPresent = false
+
+    /**
+     * Marks the moment sound was heard, and keeps it in prefs: the firmware rebuilds this process
+     * at any moment (twice during one test, 2026-12-06), and a rebuild must not erase the evidence
+     * that a video played there. Written at most every 30 s while playing, so a rebuild in the
+     * middle of playback restores a stamp up to half a minute early — the screensaver may come
+     * that much sooner once, never wrongly.
+     */
+    private fun stampPauseSaverAudio() {
+        val now = SystemClock.elapsedRealtime()
+        pauseSaverAudioAt = now
+        if (now - pauseSaverAudioWrittenAt < 30_000L) return
+        pauseSaverAudioWrittenAt = now
+        guardPrefs.edit().putLong("pause_saver_audio_at", now).apply()
+    }
+
     /** When the pause saver last fired, so a lost kick is retried a minute later, not each tick. */
     private var pauseSaverFiredAt = Long.MIN_VALUE / 2
 
@@ -121,7 +145,7 @@ class HomeGuardService : AccessibilityService() {
     private val pauseSaverTick = object : Runnable {
         override fun run() {
             val audio = runCatching { getSystemService<AudioManager>()?.isMusicActive ?: false }.getOrDefault(false)
-            if (audio) pauseSaverAudioAt = SystemClock.elapsedRealtime()
+            if (audio) stampPauseSaverAudio()
             pauseSaverCheck(audio)
             handler.postDelayed(this, PAUSE_SAVER_TICK_MS)
         }
@@ -141,13 +165,27 @@ class HomeGuardService : AccessibilityService() {
     private fun watchPlaybackEvents() {
         val callback = object : AudioManager.AudioPlaybackCallback() {
             override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
-                if (configs.any { it.audioAttributes.usage == AudioAttributes.USAGE_MEDIA }) {
-                    pauseSaverAudioAt = SystemClock.elapsedRealtime()
+                val present = configs.any { it.audioAttributes.usage == AudioAttributes.USAGE_MEDIA }
+                if (present) {
+                    stampPauseSaverAudio()
+                } else if (pauseSaverMediaPresent) {
+                    // The media track just went away: this event's moment is the pause itself.
+                    // Stamp it and write it out at once, so a rebuild right after still knows
+                    // exactly when the viewer stopped.
+                    val now = SystemClock.elapsedRealtime()
+                    pauseSaverAudioAt = now
+                    pauseSaverAudioWrittenAt = now
+                    guardPrefs.edit().putLong("pause_saver_audio_at", now).apply()
                 }
+                pauseSaverMediaPresent = present
             }
         }
         pauseSaverPlayback = callback
-        runCatching { getSystemService<AudioManager>()?.registerAudioPlaybackCallback(callback, handler) }
+        runCatching {
+            val am = getSystemService<AudioManager>() ?: return
+            am.registerAudioPlaybackCallback(callback, handler)
+            DiagLog.i("pause saver: playback events watched from now on")
+        }
     }
 
     @RequiresApi(Build.VERSION_CODES.O)
@@ -1174,6 +1212,16 @@ class HomeGuardService : AccessibilityService() {
         // The pause saver's own sampling and check; its settings guard the rest.
         handler.post(pauseSaverTick)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) watchPlaybackEvents()
+        // A rebuild mid-test must not erase that a video played (the firmware rebuilt Home twice
+        // during one test, 2026-12-06): pick up the stamp the previous process left behind.
+        runCatching {
+            val saved = guardPrefs.getLong("pause_saver_audio_at", 0L)
+            val age = SystemClock.elapsedRealtime() - saved
+            if (saved > 0 && age in 0..(2 * 60 * 60_000L)) {
+                pauseSaverAudioAt = saved
+                DiagLog.i("pause saver: sound was heard ${age / 1000}s before this process came back")
+            }
+        }
         // The profile is in credential storage: only once unlocked.
         if (SystemClock.elapsedRealtime() < BOOT_WINDOW_MS && GuardSetup.isUserUnlocked(this) &&
             DeviceProfile.current(this).bootStockMs > 0
