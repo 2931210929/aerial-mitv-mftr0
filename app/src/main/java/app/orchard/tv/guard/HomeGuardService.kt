@@ -2624,11 +2624,17 @@ class HomeGuardService : AccessibilityService() {
         if (front.first == packageName || front.first in stockHomes || isInstaller(front.first)) return
         // The firmware's settings pages sit idle too, but nobody watches them with a video paused.
         if (front.first.contains("settings", ignoreCase = true)) return pauseSaverHold("a settings page in front", audioNow)
-        if (kidsPlaybackInFront()) return pauseSaverHold("kids playback in front", audioNow)
+        // The kids set (OK兔 and the Xiaomi player hosting it) is deliberately not skipped here:
+        // the check below fires only once the sound has stopped, so the kids' own autoplay is
+        // never taken for a pause, and a genuinely paused OK兔 video is covered like any other
+        // (the owner's 2026-12-06 test: it was held off forever). The standby handling of the
+        // kids set — putting its processes away and the wake takeover — stays as it is.
         if (now - pauseSaverFiredAt < 60_000L) return
         pauseSaverFiredAt = now
         DiagLog.i("pause saver: ${front.first} paused with no input for ${idleFor / 60_000} min; covering it with the screensaver")
-        MainActivity.pauseSaverKick?.invoke()
+        // Hand the player's package over with the kick: when the viewer wakes the screensaver, Home
+        // brings that app back to its paused picture instead of leaving them on Home (owner, 2026-12-06).
+        MainActivity.pauseSaverKick?.invoke(front.first)
         goHome()
     }
 

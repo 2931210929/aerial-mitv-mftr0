@@ -844,8 +844,17 @@ class MainActivity : ComponentActivity() {
      * it already is, else from [resumeWork] (2026-12-05, the owner's request).
      */
     private var pendingPauseSaver = false
-    private fun onPauseSaverKick() {
+
+    /**
+     * The player the pause saver covered. Waking that screensaver returns here instead of staying
+     * on Home, so the viewer resumes the paused video where they left it (owner, 2026-12-06). A
+     * plain Home screensaver has no package and behaves as before.
+     */
+    private var pauseSaverReturnPkg: String? = null
+
+    private fun onPauseSaverKick(pkg: String) {
         pendingPauseSaver = true
+        pauseSaverReturnPkg = pkg
         if (vm.resumed) idleHandler.post { runPendingPauseSaver() }
     }
     private fun runPendingPauseSaver() {
@@ -855,6 +864,26 @@ class MainActivity : ComponentActivity() {
             DiagLog.i("the pause saver's idle time is up; covering the paused app with the screensaver")
             startScreensaver(asked = false)
         }
+    }
+
+    /** The pause saver's screensaver woke: bring the paused player back to its picture. */
+    private fun returnToPausedApp() {
+        val pkg = pauseSaverReturnPkg ?: return
+        pauseSaverReturnPkg = null
+        val launch = runCatching {
+            packageManager.getLeanbackLaunchIntentForPackage(pkg) ?: packageManager.getLaunchIntentForPackage(pkg)
+        }.getOrNull()
+        if (launch == null) {
+            DiagLog.i("pause saver: $pkg has no launch intent; leaving Home in front")
+            return
+        }
+        // Its task is still paused in the background: bring it up as-is, no RESET_TASK_IF_NEEDED
+        // that could rebuild the activity and start the video over.
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching {
+            startActivity(launch)
+            DiagLog.i("pause saver: back to the paused $pkg after the screensaver")
+        }.onFailure { DiagLog.e("pause saver: could not return to $pkg", it) }
     }
 
     /**
@@ -968,11 +997,18 @@ class MainActivity : ComponentActivity() {
         return AerialSettings.screensaverMinutes * 60_000L > dream - 15_000L
     }
 
-    private fun hideScreensaver() {
+    /**
+     * @param woken true only when the viewer pressed a key or touched the screen to end the
+     *   screensaver; a screen that ended on its own (focus lost, Home left) must not pull the
+     *   paused player back over the viewer's next move.
+     */
+    private fun hideScreensaver(woken: Boolean = false) {
         if (vm.screensaverVisible) DiagLog.i("screensaver ends")
         vm.screensaverVisible = false
         idleHandler.removeCallbacks(releaseScreen)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (woken && pauseSaverReturnPkg != null) returnToPausedApp()
+        else if (!woken) pauseSaverReturnPkg = null // a screensaver that ended on its own: no return
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -1002,13 +1038,13 @@ class MainActivity : ComponentActivity() {
         if (vm.screensaverVisible && vm.screensaverSkips.onKey(event)) return true
         if (vm.screensaverVisible && loneLift) {
             DiagLog.i("key ${KeyEvent.keyCodeToString(event.keyCode)} lifted with no press; ending the screensaver")
-            hideScreensaver()
+            hideScreensaver(woken = true)
             wakeQuietUntil = SystemClock.uptimeMillis() + WAKE_QUIET_MS
             return true
         }
         if (vm.screensaverVisible && event.action == KeyEvent.ACTION_DOWN) {
             // The key that wakes the screen only wakes it; it does not also move focus or open an app.
-            hideScreensaver()
+            hideScreensaver(woken = true)
             swallowKeyUp = event.keyCode
             wakeQuietUntil = SystemClock.uptimeMillis() + WAKE_QUIET_MS
             return true
@@ -1031,7 +1067,7 @@ class MainActivity : ComponentActivity() {
         // As with keys: the touch that ends the screensaver only ends it, through to the lift.
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             swallowTouch = vm.screensaverVisible
-            if (swallowTouch) hideScreensaver()
+            if (swallowTouch) hideScreensaver(woken = true)
         }
         if (swallowTouch) {
             if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) swallowTouch = false
@@ -1442,9 +1478,11 @@ class MainActivity : ComponentActivity() {
         /**
          * The guard's pause saver hands its kick here: a video app has sat paused with no input for
          * the chosen minutes, and Home, brought back in front, starts the screensaver at once
-         * (2026-12-05, the owner's request). Set while Home is created, cleared when it is gone.
+         * (2026-12-05, the owner's request). The argument is that player's package, so waking the
+         * screensaver can bring it back to the paused picture (2026-12-06). Set while Home is
+         * created, cleared when it is gone.
          */
-        var pauseSaverKick: (() -> Unit)? = null
+        var pauseSaverKick: ((String) -> Unit)? = null
 
         /** How long the film waits for Aerial to come back from Home's bounce (MFTR0: 120-290 ms). */
         private const val HOME_BOUNCE_MS = 500L
