@@ -847,33 +847,29 @@ class MainActivity : ComponentActivity() {
      * (2026-12-05, the owner's request).
      */
     /**
-     * The player the pause saver covered. Waking that screensaver returns here instead of staying
-     * on Home, so the viewer resumes the paused video where they left it (owner, 2026-12-06). A
-     * plain Home screensaver has no package and behaves as before. Set when this instance consumes
-     * [pauseSaverPendingPkg]; this instance is the one whose screensaver will be woken, so the
-     * instance scope is right for it.
+     * The player the pause saver covered, whose screensaver wake returns to its paused picture;
+     * null when the player has no route back (the wake stays on Home). A plain Home screensaver
+     * has no package and behaves as before. Set when this instance consumes the companion's
+     * pending kick; this instance is the one whose screensaver will be woken, so the instance
+     * scope is right for it.
      */
     private var pauseSaverReturnPkg: String? = null
-
-    /** The covered player's own activity (see [pauseSaverPendingCls]); the wake starts it directly. */
-    private var pauseSaverReturnCls: String? = null
 
     /** The player package that held the screen (see [pauseSaverPendingHost]). */
     private var pauseSaverReturnHost: String? = null
 
-    private fun onPauseSaverKick(pkg: String) {
+    private fun onPauseSaverKick(pkg: String?) {
+        pauseSaverPending = true
         pauseSaverPendingPkg = pkg
         if (vm.resumed) idleHandler.post { runPendingPauseSaver() }
     }
     private fun runPendingPauseSaver() {
-        val pkg = pauseSaverPendingPkg ?: return
-        if (!vm.resumed || locked) return
+        if (!pauseSaverPending || !vm.resumed || locked) return
+        pauseSaverPending = false
+        pauseSaverReturnPkg = pauseSaverPendingPkg
         pauseSaverPendingPkg = null
-        pauseSaverReturnCls = pauseSaverPendingCls
         pauseSaverReturnHost = pauseSaverPendingHost
-        pauseSaverPendingCls = null
         pauseSaverPendingHost = null
-        pauseSaverReturnPkg = pkg
         if (!vm.screensaverVisible) {
             DiagLog.i("the pause saver's idle time is up; covering the paused app with the screensaver")
             startScreensaver(asked = false)
@@ -882,10 +878,8 @@ class MainActivity : ComponentActivity() {
 
     /** The pause saver's screensaver woke: bring the paused player back to its picture. */
     private fun returnToPausedApp() {
-        val pkg = pauseSaverReturnPkg ?: return
+        val pkg = pauseSaverReturnPkg ?: return // no route back to its video: stay on Home
         pauseSaverReturnPkg = null
-        val cls = pauseSaverReturnCls
-        pauseSaverReturnCls = null
         val host = pauseSaverReturnHost
         pauseSaverReturnHost = null
         // Bring the paused task forward as it is: no intent is delivered, so the player's own page
@@ -893,7 +887,7 @@ class MainActivity : ComponentActivity() {
         // made OK兔's detail page show its error page (2026-12-06); launching the opening app
         // landed on its home page instead of the video. The launcher is allowed to see every
         // recent task and to move one to the front, which touches nothing inside the app.
-        if (moveTaskWithPlayerToFront(pkg, host, cls)) return
+        if (moveTaskWithPlayerToFront(pkg, host)) return
         // The launcher of the opening app: usable, though a hosting player's video is not in it —
         // the bare component start before it showed an error page, so it went (2026-12-06).
         val launch = runCatching {
@@ -914,12 +908,12 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Finds the paused player's task among the recents and moves it to the front untouched; true
-     * when moved. Matching prefers the recorded activity ([cls]) at the task's top or base, and
-     * either package ([pkg] the opening app, [host] the player that held the screen). When no
-     * task matches, the whole recent list is logged once — is the list empty, is the player
-     * excluded from it (kids apps often are), or is the match itself wrong (2026-12-07, OK兔).
+     * when moved. Matching takes either package ([pkg] the opening app, [host] the player that
+     * held the screen). When no task matches, the whole recent list is logged once — is the list
+     * empty, is the player excluded from it (kids apps often are), or is the match itself wrong
+     * (2026-12-07, OK兔: MIUI showed the list empty to this launcher).
      */
-    private fun moveTaskWithPlayerToFront(pkg: String, host: String?, cls: String?): Boolean {
+    private fun moveTaskWithPlayerToFront(pkg: String, host: String?): Boolean {
         val am = getSystemService<ActivityManager>() ?: return false
         val tasks = runCatching { am.getRecentTasks(64, 0) }.getOrNull() ?: run {
             DiagLog.i("pause saver: getRecentTasks threw; no task route")
@@ -928,12 +922,7 @@ class MainActivity : ComponentActivity() {
         val pkgs = buildSet { add(pkg); host?.let(::add) }
         val task = tasks.firstOrNull { t ->
             val comp = t.baseIntent?.component ?: return@firstOrNull false
-            if (comp.packageName !in pkgs) return@firstOrNull false
-            if (cls != null) {
-                val topCls = if (Build.VERSION.SDK_INT >= 29) t.topActivity?.className else null
-                if (cls != topCls && cls != comp.className) return@firstOrNull false
-            }
-            true
+            comp.packageName in pkgs
         } ?: run {
             val listed = tasks.take(8).joinToString("; ") { t ->
                 val base = t.baseIntent?.component?.toShortString() ?: "?"
@@ -1078,7 +1067,6 @@ class MainActivity : ComponentActivity() {
         if (woken && pauseSaverReturnPkg != null) returnToPausedApp()
         else if (!woken) { // a screensaver that ended on its own: no return
             pauseSaverReturnPkg = null
-            pauseSaverReturnCls = null
             pauseSaverReturnHost = null
         }
     }
@@ -1277,7 +1265,7 @@ class MainActivity : ComponentActivity() {
         HomeGuardService.onAerialResumed(this)
         // The pause saver kicked while Home was coming back — maybe being rebuilt: cover the
         // paused app at once, from whatever instance resumed.
-        if (pauseSaverPendingPkg != null) idleHandler.post { runPendingPauseSaver() }
+        if (pauseSaverPending) idleHandler.post { runPendingPauseSaver() }
         Updates.onHomeResumed()
         vm.refreshSystem()
         // Same as startWork: Home is in front again, so the next dealt picture may be shown.
@@ -1552,33 +1540,31 @@ class MainActivity : ComponentActivity() {
          * The guard's pause saver hands its kick here: a video app has sat paused with no input for
          * the chosen minutes, and Home, brought back in front, starts the screensaver at once
          * (2026-12-05, the owner's request). The argument is that player's package, so waking the
-         * screensaver can bring it back to the paused picture (2026-12-06). Set while Home is
-         * created, cleared when it is gone.
+         * screensaver can bring it back to the paused picture (2026-12-06) — null when the player
+         * has no route back to its video, and the wake stays on Home. Set while Home is created,
+         * cleared when it is gone.
          */
-        var pauseSaverKick: ((String) -> Unit)? = null
+        var pauseSaverKick: ((String?) -> Unit)? = null
 
         /**
-         * The player package the pause saver handed over, waiting for a resumed MainActivity to
-         * cover it with the screensaver. It lives here, not on the instance: the firmware can
-         * rebuild Home at the very moment the kick lands (2026-12-06, the OK兔 test — the old
-         * instance's flag died with it and the screensaver never started), and whichever
-         * MainActivity comes up next picks this up from [app.orchard.tv.MainActivity.resumeWork].
+         * A kick is waiting for a resumed MainActivity to cover the paused player with the
+         * screensaver. It lives here, not on the instance: the firmware can rebuild Home at the
+         * very moment the kick lands (2026-12-06, the OK兔 test — the old instance's flag died
+         * with it and the screensaver never started), and whichever MainActivity comes up next
+         * picks this up from [app.orchard.tv.MainActivity.resumeWork].
+         */
+        @Volatile var pauseSaverPending = false
+
+        /**
+         * The player package the pause saver handed over, for the wake's return; null when the
+         * player has no route back to its video (OK兔's hosted player, 2026-12-07) and the wake
+         * stays on Home.
          */
         @Volatile var pauseSaverPendingPkg: String? = null
 
         /**
-         * The paused player's own activity, as the usage stats recorded it, for the wake's return.
-         * The player that hosts another app's playback has no launch intent (OK兔's, 2026-12-06),
-         * so the return falls back to the app the viewer opened — which lands on its home page.
-         * Starting the recorded activity by component brings its task, and the paused picture,
-         * back instead. Null for a player launched by its own launcher.
-         */
-        @Volatile var pauseSaverPendingCls: String? = null
-
-        /**
-         * The player package that actually held the screen (a hosting player has no launch intent,
-         * so [pauseSaverPendingPkg] is the app the viewer opened instead). The wake's return looks
-         * for the paused task among the recents under either package.
+         * The player package that actually held the screen. The wake's return looks for the
+         * paused task among the recents under either package.
          */
         @Volatile var pauseSaverPendingHost: String? = null
 
