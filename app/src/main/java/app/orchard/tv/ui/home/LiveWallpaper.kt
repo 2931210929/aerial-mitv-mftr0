@@ -694,7 +694,7 @@ fun LiveWallpaper(
         if (!keepNow) return@LaunchedEffect
         cover.animateTo(1f, tween(SURFACE_FADE_MS, easing = Motion.EaseOut))
     }
-    DisposableEffect(Unit) { onDispose { release() } }
+    DisposableEffect(Unit) { onDispose { release(); reader.shutdown() } }
 
     AndroidView(
         modifier = Modifier.fillMaxSize(),
@@ -1202,10 +1202,18 @@ private class FrameReader(private val context: android.content.Context) {
     suspend fun keyFrameInApp(id: String, atMs: Long, w: Int, h: Int, quiet: Boolean = false): Bitmap? =
         keyFrameDecodedInApp(context, id, atMs, w, h, quiet)?.bitmap
 
-    /** Lets the file go; the next frame opens it again. */
+    /** Lets the file go; the next frame opens it again on the same worker (its thread exits after 30 s idle). */
     fun close() {
         val w = worker
         runCatching { w.executor.execute { w.close() } }
+    }
+
+    /** Releases the retriever and shuts the worker down permanently when the composable leaves. */
+    fun shutdown() {
+        val w = worker
+        w.abandoned = true
+        runCatching { w.executor.execute { w.close() } }
+        runCatching { w.executor.shutdown() }
     }
 
     private fun retrieverFor(w: Worker, id: String): MediaMetadataRetriever? {

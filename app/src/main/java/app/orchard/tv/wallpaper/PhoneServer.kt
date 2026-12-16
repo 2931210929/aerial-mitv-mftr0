@@ -6,6 +6,8 @@ import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.core.content.getSystemService
 import app.orchard.tv.apps.AppCatalog
@@ -28,6 +30,7 @@ import app.orchard.tv.guard.HomeGuardService
 import app.orchard.tv.guard.KidsWatch
 import android.os.SystemClock
 import app.orchard.tv.system.Diagnostics
+import app.orchard.tv.update.SelfCompile
 import app.orchard.tv.system.currentNetwork
 import app.orchard.tv.settings.FocusStyle
 import app.orchard.tv.weather.Weather
@@ -98,6 +101,14 @@ class PhoneServer private constructor(
                     json(state().put("saved", can))
                 }
                 path == "/api/state" -> json(state())
+                path == "/api/config/export" -> json(exportConfig())
+                session.method == Method.POST && path == "/api/config/import" -> {
+                    val raw = form(session)["data"].orEmpty()
+                    val saved = raw.isNotEmpty() && raw.length <= CONFIG_MAX && importConfig(raw)
+                    // Every part reads its preferences at start: restart Home once the answer is out.
+                    if (saved) Handler(Looper.getMainLooper()).postDelayed({ SelfCompile.restartHome(context) }, 900)
+                    json(JSONObject().put("saved", saved))
+                }
                 path == "/api/diagnostics" -> text(Response.Status.OK, Diagnostics.report(context))
                 path.startsWith("/thumb/") -> thumb(path.removePrefix("/thumb/"))
                 session.method == Method.POST && path == "/api/wallpaper" -> {
@@ -160,6 +171,100 @@ class PhoneServer private constructor(
                     onMain { ok = Wallpapers.setWebHostSelected(wallpaper, ids) }
                     json(state().put("saved", ok))
                 }
+                session.method == Method.POST && path == "/api/emby-libraries" -> {
+                    // The pick list for the phone: names and IDs of the libraries this login can see.
+                    // Uses the values typed, not the saved ones, so it works before the first save.
+                    val f = form(session)
+                    val c = Emby.typed(
+                        f["id"].orEmpty(), f["name"].orEmpty(), f["url"].orEmpty(),
+                        f["user"].orEmpty(), f["password"].orEmpty(), picked(f)
+                    )
+                    val libs = if (c != null) Emby.libraries(c) else emptyList()
+                    val arr = JSONArray()
+                    libs.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("count", it.count)) }
+                    json(state().put("embyLibs", arr)
+                        .put("embyLibError", if (c == null) "地址无法使用" else (Emby.lastError ?: "")))
+                }
+                session.method == Method.POST && path == "/api/emby" -> {
+                    // Adds or edits one "server + account" connection, then tests it. Kept even when
+                    // the NAS is off now (it may be on later); the test says whether it answered.
+                    val f = form(session)
+                    val c = Emby.typed(
+                        f["id"].orEmpty(), f["name"].orEmpty(), f["url"].orEmpty(),
+                        f["user"].orEmpty(), f["password"].orEmpty(), picked(f)
+                    )
+                    if (c == null || !c.usable()) {
+                        json(state().put("saved", false).put("embyOk", false).put("embyError", "请填地址和登录信息"))
+                    } else {
+                        val test = Emby.test(c, c.libs)
+                        var saved = false
+                        onMain {
+                            saved = Emby.upsert(c)
+                            if (saved) Wallpapers.embyChanged(clearPicture = test.ok)
+                        }
+                        json(state().put("saved", saved).put("embyOk", test.ok)
+                            .put("embyCount", test.count).put("embyError", test.error ?: ""))
+                    }
+                }
+                session.method == Method.POST && path == "/api/emby-delete" -> {
+                    val id = form(session)["id"].orEmpty()
+                    var ok = false
+                    onMain {
+                        Emby.remove(id)
+                        ok = true
+                        Wallpapers.embyChanged(clearPicture = true)
+                    }
+                    json(state().put("saved", ok))
+                }
+                session.method == Method.POST && path == "/api/emby-active" -> {
+                    val f = form(session)
+                    val id = f["id"].orEmpty()
+                    val on = f["on"] != "0"
+                    var ok = false
+                    onMain {
+                        ok = Emby.setActive(id, on)
+                        if (ok) Wallpapers.embyChanged(clearPicture = true)
+                    }
+                    json(state().put("saved", ok))
+                }
+                session.method == Method.POST && path == "/api/emby-ban-search" -> {
+                    // Search the saved connections' picked libraries by title, Item ID or TMDB ID.
+                    val q = form(session)["q"].orEmpty()
+                    val arr = JSONArray()
+                    Emby.search(q).forEach {
+                        arr.put(JSONObject()
+                            .put("name", it.name).put("id", it.id).put("tmdb", it.tmdb)
+                            .put("libId", it.libId).put("conn", it.conn))
+                    }
+                    json(state().put("embyBanHits", arr))
+                }
+                session.method == Method.POST && path == "/api/emby-ban-add" -> {
+                    val f = form(session)
+                    val ok = Emby.addBan(f["name"].orEmpty(), f["id"].orEmpty(), f["tmdb"].orEmpty())
+                    if (ok) onMain { Wallpapers.embyChanged(clearPicture = true) }
+                    json(state().put("saved", ok))
+                }
+                session.method == Method.POST && path == "/api/emby-ban-remove" -> {
+                    val f = form(session)
+                    val ok = Emby.removeBan(f["name"].orEmpty(), f["id"].orEmpty(), f["tmdb"].orEmpty())
+                    if (ok) onMain { Wallpapers.embyChanged(clearPicture = true) }
+                    json(state().put("saved", ok))
+                }
+                session.method == Method.POST && path == "/api/emby-ban-clear" -> {
+                    onMain {
+                        Emby.clearBans()
+                        Wallpapers.embyChanged(clearPicture = true)
+                    }
+                    json(state().put("saved", true))
+                }
+                session.method == Method.POST && path == "/api/emby-ban-enable" -> {
+                    val on = form(session)["on"] == "1"
+                    onMain {
+                        Emby.setBanEnabled(on)
+                        Wallpapers.embyChanged(clearPicture = true)
+                    }
+                    json(state().put("saved", true))
+                }
                 session.method == Method.POST && path == "/api/screensaver" -> {
                     val mode = ScreensaverMode.of(form(session)["mode"])
                     onMain { Wallpapers.chooseScreensaver(mode) }
@@ -181,6 +286,7 @@ class PhoneServer private constructor(
                         "showWeather" -> { onMain { AerialSettings.chooseShowWeather(on) }; true }
                         "screensaverClock" -> { onMain { AerialSettings.chooseScreensaverClock(on) }; true }
                         "screensaverCaption" -> { onMain { AerialSettings.chooseScreensaverCaption(on) }; true }
+                        "screensaverEmbyInfo" -> { onMain { AerialSettings.chooseScreensaverEmbyInfo(on) }; true }
                         "pauseSaver" -> { onMain { AerialSettings.choosePauseSaver(on) }; true }
                         else -> false
                     }
@@ -315,6 +421,74 @@ class PhoneServer private constructor(
         }
     }
 
+    /**
+     * The owner's setup as one JSON file: the preference files behind the wallpaper, screensaver,
+     * Emby, layout, settings, weather and icon picks. Photos, videos and icon files are media and
+     * stay on the TV. Each value carries its type so an imported file lands exactly as exported.
+     */
+    private fun exportConfig(): JSONObject {
+        val prefs = JSONObject()
+        CONFIG_PREFS.forEach { name ->
+            val o = JSONObject()
+            for ((k, v) in context.getSharedPreferences(name, Context.MODE_PRIVATE).all) {
+                val e = JSONObject()
+                when (v) {
+                    is String -> e.put("t", "s").put("v", v)
+                    is Boolean -> e.put("t", "b").put("v", v)
+                    is Int -> e.put("t", "i").put("v", v)
+                    is Long -> e.put("t", "l").put("v", v)
+                    is Float -> e.put("t", "f").put("v", v.toDouble())
+                    is Set<*> -> e.put("t", "S").put("v", JSONArray(v.map { it.toString() }))
+                    else -> continue
+                }
+                o.put(k, e)
+            }
+            prefs.put(name, o)
+        }
+        return JSONObject()
+            .put("app", "Aerial")
+            .put("format", CONFIG_FORMAT)
+            .put("exportedAt", System.currentTimeMillis())
+            .put("prefs", prefs)
+    }
+
+    /** Replaces the config preference files with those in [raw]; false for anything not ours. */
+    private fun importConfig(raw: String): Boolean = try {
+        val root = JSONObject(raw)
+        val prefs = root.optJSONObject("prefs")
+        if (root.optInt("format") != CONFIG_FORMAT || prefs == null) false
+        else {
+            val found = CONFIG_PREFS.filter { prefs.optJSONObject(it) != null }
+            if (found.isEmpty()) false
+            else {
+                found.forEach { name ->
+                    val o = prefs.optJSONObject(name)!!
+                    val ed = context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear()
+                    val keys = o.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val e = o.optJSONObject(k) ?: continue
+                        when (e.optString("t")) {
+                            "s" -> ed.putString(k, e.optString("v"))
+                            "b" -> ed.putBoolean(k, e.optBoolean("v"))
+                            "i" -> ed.putInt(k, e.optInt("v"))
+                            "l" -> ed.putLong(k, e.optLong("v"))
+                            "f" -> ed.putFloat(k, e.optDouble("v").toFloat())
+                            "S" -> {
+                                val a = e.optJSONArray("v") ?: JSONArray()
+                                val set = HashSet<String>()
+                                for (i in 0 until a.length()) set.add(a.optString(i))
+                                ed.putStringSet(k, set)
+                            }
+                        }
+                    }
+                    ed.commit()
+                }
+                true
+            }
+        }
+    } catch (e: Exception) { false }
+
     private fun page(): String = context.assets.open("web/index.html").bufferedReader().use { it.readText() }
         .replace("{{DEVICE}}", Build.MODEL.replace("_", " "))
 
@@ -341,6 +515,28 @@ class PhoneServer private constructor(
             .put("webhostSaverPick", Wallpapers.webHostPick(false))
             .put("webhostWallpaperSelected", JSONArray(Wallpapers.webHostSelected(true).toList()))
             .put("webhostSaverSelected", JSONArray(Wallpapers.webHostSelected(false).toList()))
+            // Emby connections on the TV. Passwords stay on the TV: a blank box on the phone
+            // keeps the saved one when that connection is edited.
+            .put("embyConns", JSONArray().apply {
+                Emby.all().forEach {
+                    put(JSONObject()
+                        .put("id", it.id)
+                        .put("name", it.name)
+                        .put("base", it.base)
+                        .put("user", it.user)
+                        .put("active", it.id in Emby.activeIds())
+                        .put("available", Emby.available(it))
+                        .put("libs", JSONArray(it.libs.toList())))
+                }
+            })
+            .put("embyActiveId", Emby.activeId())
+            .put("embyConfigured", Emby.configured())
+            .put("embyBanEnabled", Emby.banEnabled())
+            .put("embyBans", JSONArray().apply {
+                Emby.bans().forEach {
+                    put(JSONObject().put("name", it.name).put("id", it.id).put("tmdb", it.tmdb))
+                }
+            })
             .put("screensaver", Wallpapers.screensaver.key)
             .put("saverVideo", Wallpapers.screensaverVideo ?: "")
             .put("screensaverFollows", Wallpapers.screensaverFollows)
@@ -354,6 +550,7 @@ class PhoneServer private constructor(
             .put("showWeather", AerialSettings.showWeather)
             .put("screensaverClock", AerialSettings.screensaverClock)
             .put("screensaverCaption", AerialSettings.screensaverCaption)
+            .put("screensaverEmbyInfo", AerialSettings.screensaverEmbyInfo)
             .put("pauseSaver", AerialSettings.pauseSaver)
             .put("wallpapers", list)
             .put("apps", JSONArray().apply {
@@ -601,6 +798,10 @@ class PhoneServer private constructor(
         return session.parameters.mapValues { it.value.firstOrNull().orEmpty() }
     }
 
+    /** Comma-separated library IDs from a form; empty means every library. */
+    private fun picked(f: Map<String, String>): Set<String> =
+        (f["libs"] ?: "").split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
     private fun onMain(block: () -> Unit) = runBlocking(Dispatchers.Main) { block() }
 
     /**
@@ -695,6 +896,10 @@ class PhoneServer private constructor(
         private const val TAG = "AerialPhone"
         /** Enough for a batch of phone photos at full size. */
         private const val MAX_UPLOAD = 200L * 1024 * 1024
+        private const val CONFIG_FORMAT = 1
+        private const val CONFIG_MAX = 1024 * 1024
+        /** The preference files a config backup carries: the owner's setup, never runtime state. */
+        private val CONFIG_PREFS = listOf("settings", "wallpaper", "layout", "emby", "weather", "icon_library")
         /** As for an input's name: Home's caption has room for about this much. */
         private const val FOLDER_NAME_MAX = 24
 

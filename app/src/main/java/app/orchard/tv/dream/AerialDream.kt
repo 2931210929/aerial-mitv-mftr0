@@ -26,6 +26,7 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import app.orchard.tv.ui.home.LiveFilm
+import app.orchard.tv.ui.home.SaverKey
 import app.orchard.tv.ui.home.Screensaver
 import app.orchard.tv.ui.home.ScreensaverSkips
 import app.orchard.tv.ui.home.rememberNow
@@ -104,7 +105,12 @@ class AerialDream : DreamService(), LifecycleOwner, SavedStateRegistryOwner {
             if (event.action == KeyEvent.ACTION_DOWN) DiagLog.i("dream: Back from no device (${event.deviceId}) ${SystemClock.uptimeMillis() - startedAt} ms in; not ending it")
             return true
         }
-        if (skips.onKey(event)) return true
+        // Enter on the Emby saver plays the film (the dream steps aside for the player) or bans it.
+        when (skips.onKey(event, this)) {
+            SaverKey.PLAYED -> { finish(); return true }
+            SaverKey.TAKEN -> return true
+            SaverKey.NONE -> Unit
+        }
         // A lift whose press never came here ends the dream too: Coocaa C10's hotkey service keeps
         // the press of some keys and lets only the lift through (issue #915; see MainActivity).
         if (event.action == KeyEvent.ACTION_DOWN) keysDown += event.keyCode

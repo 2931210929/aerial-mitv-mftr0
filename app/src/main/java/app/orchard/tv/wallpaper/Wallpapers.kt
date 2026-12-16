@@ -22,10 +22,12 @@ import app.orchard.tv.settings.AerialSettings
 import app.orchard.tv.system.DiagLog
 import app.orchard.tv.ui.home.fileFramesJam
 import app.orchard.tv.ui.home.resetGlassCost
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -40,7 +42,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class WallpaperKind { Daily, Builtin, Photo, Auto, Live, Video, Source, Webhost }
+enum class WallpaperKind { Daily, Builtin, Photo, Auto, Live, Video, Source, Webhost, Emby }
 
 data class Wallpaper(
     val id: String,
@@ -58,7 +60,7 @@ data class WebHost(
 
 /** System: none of Aerial's; the TV's own screensaver starts as the firmware has it (SystemScreensaver). */
 enum class ScreensaverMode(val key: String) {
-    FlipClock("flipclock"), Aerial("aerial"), Videos("videos"), Photos("photos"), Webhost("webhost"), System("system");
+    FlipClock("flipclock"), Aerial("aerial"), Videos("videos"), Photos("photos"), Webhost("webhost"), Emby("emby"), System("system");
 
     companion object {
         fun of(key: String?) = entries.firstOrNull { it.key == key } ?: Aerial
@@ -111,6 +113,12 @@ object Wallpapers {
     const val WEBHOST = "webhost"
     const val WEBHOST_URL = "http://192.168.2.7:5678/"
     /**
+     * The owner's Emby library: one film's backdrop each time Home comes back, fetched from the
+     * active "server + account" connection kept on the TV ([Emby]). A picture is kept, not a
+     * film: the library may hold thousands of gigabytes.
+     */
+    const val EMBY = "emby"
+    /**
      * How many of Home's first tiles can have a picture each: 1 to 6, by place. Past these, a tile
      * follows the app's own light as in "Follow App".
      */
@@ -127,7 +135,13 @@ object Wallpapers {
     val FEATURED_BUILTINS = setOf("grad:hills_dawn", "grad:hills_night", "grad:dunes_gold", "grad:sea_sunset", "grad:waves_blue", "grad:aurora")
 
     private lateinit var app: Context
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    // A stray network error in a background wallpaper task must never take the launcher down:
+    // on a cold boot the server is often not reachable yet (owner, 2026-12-15).
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main + CoroutineExceptionHandler { _, e ->
+            DiagLog.i("wallpaper background error: ${e.javaClass.simpleName}: ${e.message}")
+        },
+    )
     private val io = Mutex()
     private val prefs by lazy { app.getSharedPreferences("wallpaper", Context.MODE_PRIVATE) }
     private val dailyDir by lazy { File(app.filesDir, "daily").apply { mkdirs() } }
@@ -171,14 +185,53 @@ object Wallpapers {
      */
     private var shownPerApp by mutableStateOf(1)
 
+    /**
+     * True while an Emby tile's fresh film is being drawn after the focus moved to it: the tile
+     * keeps the previous tile's picture on screen until the new film's backdrop is baked, instead
+     * of flashing the old film first and then the new one (the owner, 2026-12-15).
+     */
+    private var embyTilePending by mutableStateOf(false)
+
+    /** The tile that was showing before a pending Emby tile, whose picture holds the screen. */
+    private var embyTileFrom by mutableStateOf(0)
+
+    /**
+     * True while the picture held during [embyTilePending] is itself an Emby film (the previous
+     * tile was an Emby one too): Home keeps the film layout, logo and details on it until the
+     * fresh film arrives, instead of dropping to a full-screen picture with no film block, which
+     * read as a stutter on every step along the row (the owner, 2026-12-15).
+     */
+    private var embyTileHeldFilm by mutableStateOf(false)
+
     /** The frosted picture panels are made of: the wallpaper's, or in "Each App" the shown tile's. */
     val panelFrost: ImageBitmap?
         get() = frosted?.takeIf { backdrop != null }
             ?: perAppGlass[shownPerApp].takeIf { selectedId == PER_APP }
 
-    /** Home tells which tile it shows, for [panelFrost]. */
+    /** Home tells which tile it shows, for [panelFrost] and for a tile's own Emby film. */
     fun notePerAppShown(slot: Int) {
-        if (slot in 1..PER_APP_SLOTS) shownPerApp = slot
+        if (slot !in 1..PER_APP_SLOTS) return
+        // Only another tile deals a new film: coming back to the same tile from the grid keeps the
+        // film it already shows (the owner, 2026-12-15).
+        val moved = shownPerApp != slot
+        val previous = shownPerApp
+        shownPerApp = slot
+        if (!moved) return
+        embyTilePending = false
+        embyTileFrom = 0
+        embyTileHeldFilm = false
+        if (selectedId == PER_APP && perApp[slot] == EMBY) {
+            // Hold the picture already on screen until the fresh film is ready, so the old film
+            // does not flash up first (the owner, 2026-12-15). Coming from another Emby tile the
+            // held picture is a film of its own: keep its film layout and details while it holds.
+            embyTileFrom = previous
+            embyTileHeldFilm = perApp[previous] == EMBY && embyFilm.isNotBlank()
+            embyTilePending = true
+            showTileEmby(slot)
+        } else if (selectedId == PER_APP) {
+            embyTileDrawJob?.cancel()
+            embyTileDrawnSlot = -1
+        }
     }
 
     /**
@@ -263,11 +316,91 @@ object Wallpapers {
     /** The home backdrop for the selection, shading baked in; null while loading or in Auto. */
     var backdrop by mutableStateOf<ImageBitmap?>(null); private set
 
+    /** The current Emby film's logo, for Home to draw in place of the clock (the owner, 2026-12-11). */
+    var embyLogo by mutableStateOf<ImageBitmap?>(null); private set
+
+    /** The current Emby film's details, drawn under the logo when that switch is on. */
+    var embyInfo by mutableStateOf<Emby.FilmInfo?>(null); private set
+
+    /**
+     * The item ID of the film the Emby wallpaper is showing. The wallpaper player keys on it, so a
+     * new backdrop switches the moving background to that film's own stretch.
+     */
+    var embyFilm by mutableStateOf(""); private set
+
+    /** Five films drawn when Home comes back, offered by the little dots at the screen's bottom. */
+    var embyPicks by mutableStateOf<List<Emby.Pick>>(emptyList()); private set
+
+    /** Which of [embyPicks] is on screen; -1 before a dot has been used. */
+    var embyPickActive by mutableIntStateOf(-1); private set
+
+    /** A dot has the focus: the thirty-second turn stays out while the viewer is on the dots. */
+    var embyPickChosen by mutableStateOf(false); private set
+
+    /**
+     * Which way the last dot step went: 1 for the next dot (the new film pushes in from the right),
+     * -1 for the previous one (it pushes in from the left). The wallpaper's slide follows it.
+     */
+    var embyPickStep by mutableIntStateOf(1); private set
+
+    /** Whether a dot had the focus when the five were last drawn; kept across a redraw. */
+    private var embyPicksEngaged = false
+
+    /**
+     * "Each App" tiles that chose the Emby library act as another picture bed: every time the
+     * focus reaches such a tile a fresh film is drawn (preferring one not shown lately), so
+     * stepping back to the tile swaps in a new picture instead of the same held one (the owner,
+     * 2026-12-14). Only the last handful of film ids are kept, to avoid repeats back to back.
+     * The global Emby state (picture/logo/details/currentItem) is switched to the drawn film with
+     * [showTileEmby], which reuses the whole main-wallpaper path.
+     */
+    private val embyTileRecent = mutableListOf<String>()
+
+    /**
+     * Switching to "Each App" (or moving focus onto its first tile) makes three LaunchedEffect in
+     * Home point at the same tile in one frame — notePerAppShown and two preparePerApp calls — and
+     * each drew its own film, so the wallpaper changed two or three times in a row (the owner,
+     * 2026-12-14). Remember the last draw's tile and time: one tile draws only once in a short
+     * window, and a still-running draw is cancelled. Stepping to a different tile still draws a new
+     * film, as the owner asked.
+     */
+    private var embyTileDrawnSlot = -1
+    private var embyTileDrawnAt = 0L
+    private var embyTileDrawJob: Job? = null
+    /** In-flight attempt to fill the Emby dot row, retried while the server is unreachable at boot. */
+    private var embyPicksJob: Job? = null
+
+    /**
+     * The Emby treatment is live when the main wallpaper is Emby, or when "Each App" is showing a
+     * tile that chose Emby. Home's film block, dots, play/ban buttons and dim read this rather
+     * than the raw selection so a library tile gets the full film presentation too.
+     */
+    val embyActive: Boolean
+        get() = selectedId == EMBY ||
+            (selectedId == PER_APP && perApp[shownPerApp] == EMBY && embyFilm.isNotBlank() &&
+                (!embyTilePending || embyTileHeldFilm))
+
+    /**
+     * Whether the top wallpaper slot is an Emby one, regardless of whether its film has arrived
+     * yet. Unlike [embyActive] this is true on the very first frame of a cold start, before the
+     * async fetch has filled embyFilm/embyLogo/embyInfo — Home uses it to keep the ordinary clock
+     * out of a slot the film is about to take over, so no throwaway clock flashes while loading.
+     */
+    val topSlotWantsEmby: Boolean
+        get() = selectedId == EMBY || (selectedId == PER_APP && perApp[shownPerApp] == EMBY)
+
     /**
      * The same picture frosted: blurred small. The glass under the top row, the grid and the
      * panels sample it.
      */
     var frosted by mutableStateOf<ImageBitmap?>(null); private set
+
+    /**
+     * True once [backdrop] and [frosted] hold an Emby film's own picture (the main Emby wallpaper
+     * or a tile that chose the library). Home freezes the top row's plate on this glass instead
+     * of following every new film, so the plate is not re-baked and does not flash on each turn.
+     */
+    var embyGlassReady by mutableStateOf(false); private set
 
     /**
      * Whether the moving wallpaper's frames cannot be had for its glass on this TV: PixelCopy reads
@@ -297,6 +430,7 @@ object Wallpapers {
         if (started) return
         started = true
         app = context.applicationContext
+        Emby.init(context)
         webhostFile = File(app.filesDir, "webhost.jpg")
         measure(context).let { (w, h) -> screenW = w; screenH = h }
         selectedId = (prefs.getString("selected", LATEST_DAILY) ?: LATEST_DAILY)
@@ -328,7 +462,12 @@ object Wallpapers {
         sanitizePerApp()
         loadBaked()
         loadPerAppBaked()
+        restoreEmbyMirror()
         rebuildBackdrop()
+        // An Emby wallpaper chosen before a restart has its old picture until a new one arrives.
+        // A first deal publishes a picture; the next one is dealt only after it, so the two
+        // never race for the same title.
+        if (embyWanted()) refreshEmby(force = true)
         if (dailyEnabled()) refreshDaily()
         // Warm the aerial film while idle, so showing it needs no network; it rolls forward on
         // leaving (AerialSet.advance), owner, 2026-11-13.
@@ -344,6 +483,41 @@ object Wallpapers {
         scope.launch(Dispatchers.IO) { clearStaleUploads() }
         // Installs from before 1.42 have a baked picture but no copy yet.
         scope.launch(Dispatchers.IO) { keepForLockedBoot() }
+    }
+
+    /**
+     * Cold start: the film's picture, logo and details are all kept on disk, but the mirrors Home
+     * reads ([embyFilm], [embyLogo], [embyInfo], [embyPicks]) are memory-only and begin empty.
+     * Waiting for the async [refreshEmby]/fetch to fill them made a library wallpaper open on
+     * black — an "Each App" tile keeps no baked still and [loadBaked] skips that mode — or on a
+     * bare clock, with the film's name and logo arriving seconds later (the owner, 2026-12-15).
+     * Restore them from the disk state here, before Home's first frame, so the last film is on
+     * screen at once; the async refresh still deals a fresh pick and replaces it in place.
+     */
+    private fun restoreEmbyMirror() {
+        if (!embyWanted() || !Emby.configured() || !Emby.hasPicture()) return
+        val item = Emby.currentItem().takeIf { it.isNotBlank() } ?: return
+        embyFilm = item
+        embyLogo = if (Emby.nameMode() == "logo") Emby.logo(640, 320)?.asImageBitmap() else null
+        embyInfo = if (Emby.showInfo() || Emby.nameMode() == "text") Emby.info() else null
+        // One dot for the film already on screen, so the row is not empty on the first frame.
+        // The full five are drawn from the library later, as before.
+        if (embyPicks.isEmpty()) Emby.currentPick()?.let {
+            embyPicks = listOf(it)
+            embyPickActive = 0
+        }
+        // The top slot is Emby: put the staged picture up before Home draws. "Each App" has no
+        // baked still and loadBaked() skips it, so without this the first frame is black and the
+        // window shows through the status bar. Bake on the main thread, as loadBaked() does;
+        // rebuildBackdrop() then keeps it in step with the rest of the wallpaper.
+        val topIsEmby = selectedId == EMBY || (selectedId == PER_APP && perApp[shownPerApp] == EMBY)
+        if (topIsEmby && backdrop == null) {
+            Emby.picture(screenW, screenH)?.let { bmp ->
+                frosted = Images.frost(bmp).asImageBitmap()
+                backdrop = Images.shadeForHome(bmp).asImageBitmap()
+                embyGlassReady = true
+            }
+        }
     }
 
     /** [context]'s window in pixels, times the panel's scale where Home is drawn at 4K (UhdCanvas). */
@@ -402,6 +576,9 @@ object Wallpapers {
         if (id != PER_APP) {
             perAppPictures = emptyMap()
             perAppGlass = emptyMap()
+            embyTilePending = false
+            embyTileFrom = 0
+            embyTileHeldFilm = false
         }
         rebuildBackdrop()
         // The aerial film is warmed while idle, so showing it (wallpaper or screensaver) needs no
@@ -410,6 +587,7 @@ object Wallpapers {
         // A first choice shows the picture dealt in advance, rather than waiting for Home to come
         // back to it; the one after that is dealt while this one is on screen.
         if (id == WEBHOST) refreshWebHost(force = true)
+        if (id == EMBY) refreshEmby(force = true)
         // A daily photo is fetched only while something shows it: a switch to one must bring it
         // in now, rather than wait for the next six-hour check.
         if (!wasDaily && dailyEnabled()) kickDaily()
@@ -461,11 +639,27 @@ object Wallpapers {
      */
     fun perAppChoice(slot: Int): String? = perApp[slot]
 
-    /** The picture Home shows for the tile in [slot] in [PER_APP] mode, once baked. */
-    fun perAppBackdrop(slot: Int?): ImageBitmap? = slot?.let { perAppPictures[it] }
+    /**
+     * The picture Home shows for the tile in [slot] in [PER_APP] mode, once baked. A tile that
+     * chose the Emby library has no baked still: its backdrop is the film staged into the global
+     * Emby state by [showTileEmby], so returning null makes Home fall back to [backdrop] and the
+     * whole film presentation (the owner, 2026-12-14).
+     */
+    fun perAppBackdrop(slot: Int?): ImageBitmap? = slot?.let {
+        if (perApp[it] == EMBY) {
+            // While a fresh film is being drawn for this tile, the picture already on screen
+            // stands in so only the new film is seen changing in (the owner, 2026-12-15).
+            if (embyTilePending && it == shownPerApp) perAppPictures[embyTileFrom] ?: backdrop
+            else null
+        } else perAppPictures[it]
+    }
 
     /** Its frosted copy, for the plate and the grid. */
-    fun perAppFrosted(slot: Int?): ImageBitmap? = slot?.let { perAppGlass[it] }
+    fun perAppFrosted(slot: Int?): ImageBitmap? = slot?.let {
+        if (perApp[it] == EMBY && embyTilePending && it == shownPerApp)
+            perAppGlass[embyTileFrom] ?: frosted
+        else perAppGlass[it]
+    }
 
     /**
      * Gives the tile in [slot] the picture [id], or takes its own away (null) so it follows the
@@ -488,6 +682,7 @@ object Wallpapers {
         perAppGlass = perAppGlass - slot
         clearPerBaked(slot)
         if (id == WEBHOST) refreshWebHost(force = true)
+        if (id == EMBY) refreshEmby(force = true)
         if (selectedId == PER_APP) preparePerApp(listOf(slot))
         if (!wasDaily && dailyEnabled()) kickDaily()
     }
@@ -532,12 +727,14 @@ object Wallpapers {
             // The default is "Follow App": no picture of its own, so Home shows the artwork of
             // the app the focus is on, exactly as the "Follow App" wallpaper does. It used to
             // bake a random built-in instead, which ignored the app in the tile (the owner,
-            // 2026-11-12).
-            if (choice == null) {
+            // 2026-11-12). An Emby tile has no baked still either: its film is staged into the
+            // global Emby state on focus (showTileEmby), which also drives the full film panel.
+            if (choice == null || choice == EMBY) {
                 perAppJobs.remove(slot)?.cancel()
                 perAppPictures = perAppPictures - slot
                 perAppGlass = perAppGlass - slot
                 clearPerBaked(slot)
+                if (choice == EMBY && slot == shownPerApp) showTileEmby(slot)
                 continue
             }
             val id = choice
@@ -888,6 +1085,7 @@ object Wallpapers {
         if (selectedId == chosen) {
             backdrop = home
             frosted = glass
+            embyGlassReady = false
             key = resolve(chosen)?.let { bakedKey(it) }
             bakedKey = key
         }
@@ -1167,6 +1365,333 @@ object Wallpapers {
         if (started && webhostWanted()) webhostPool.ensure()
     }
 
+    // ---- the owner's Emby library ----
+
+    /** When a backdrop was last dealt, so Home's bounces deal once. */
+    private var embyAt = 0L
+    private const val EMBY_MIN_MS = 10_000L
+
+    /** When a film last went on screen: a turn closer than this to it would show two in a blink. */
+    private var embyShownAt = 0L
+
+    private fun embyWanted() = selectedId == EMBY || perApp.containsValue(EMBY)
+
+    /**
+     * Deals one film's backdrop from the owner's Emby library (Emby.kt). Called when Home comes
+     * back, when the wallpaper is first chosen, and once at start: never on a path that draws a
+     * frame. The fetch is off the main thread; the picture arrives a moment later through
+     * [rebuildBackdrop], so the old one stays until the new one is decoded. When a film was dealt
+     * in advance it is promoted instead, which costs no network at all.
+     */
+    fun refreshEmby(force: Boolean = false) {
+        if (!started || !embyWanted() || !Emby.configured()) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - embyAt < EMBY_MIN_MS) return
+        embyAt = now
+        scope.launch(Dispatchers.IO) {
+            // In logo mode a film without a logo on disk (the last one had none, or a setting
+            // cleared the picture) would leave Home's logo spot blank, and nothing would deal a
+            // new film while the old picture stands: deal one with a logo now (the owner, 2026-12-15).
+            val missingLogo = force && Emby.nameMode() == "logo" && !Emby.hasLogo()
+            if (missingLogo) Emby.dropNext()
+            // With a picture up and a row of dots under it, the row decides what comes next; a
+            // film dealt in advance here would jump the picture and shuffle the row the owner is
+            // watching, a blink after the turn had just changed it (the owner, 2026-12-13: two
+            // pictures in quick succession). Only a missing picture or a missing row deals now.
+            if (!missingLogo && Emby.hasPicture() && embyPicks.isNotEmpty()) return@launch
+            val ok = if (!missingLogo && Emby.hasNext()) Emby.promoteNext() else Emby.fetch()
+            if (!ok) return@launch
+            publishEmby()
+            prefetchEmby()
+        }
+    }
+
+    /**
+     * The thirty-second turn: step to the next of the five films on Home's dots, so the row stays
+     * where it is and the highlight walks along it with the picture. A film dealt from outside the
+     * row (the old way) redrew the five with that film at the head, which parked the highlight on
+     * the first dot for every turn (the owner, 2026-12-13). Once the fifth has had its turn the
+     * five are done: a fresh five is drawn for the next lap, leaving out the films just shown, so
+     * the row keeps pulling new titles instead of circling the same five (the owner, 2026-12-13).
+     */
+    fun turnEmby() {
+        if (!started || !embyWanted() || !Emby.configured()) return
+        // A dot has the focus: the film on screen is the owner's choice, so the thirty-second turn
+        // must not take it away while the dots are being used.
+        if (embyPickChosen) return
+        // A picture that changed a moment ago is still being looked at: a turn now would put a
+        // second one up in the same blink (the owner, 2026-12-13). Turns are thirty seconds apart,
+        // so this only ever drops a duplicate.
+        if (SystemClock.elapsedRealtime() - embyShownAt < 3_000L) return
+        // Read on the caller's thread: the row must be the one the owner is looking at now.
+        val row = embyPicks
+        val at = row.indexOfFirst { it.id == embyFilm }
+        // No row, a film from outside it, or the row's last dot: this turn starts a new five.
+        val lap = row.isEmpty() || at < 0 || at == row.lastIndex
+        scope.launch(Dispatchers.IO) {
+            if (lap && row.isNotEmpty()) {
+                // A fresh five without the films on screen, so the picture changes now and the
+                // next lap is not the same titles again. A small library may not have five left;
+                // then only the film on screen is left out.
+                val shown = row.map { it.id }.toSet() + Emby.currentItem()
+                var fresh = Emby.drawPicks(10).filterNot { it.id in shown }.take(5)
+                if (fresh.size < 5) {
+                    fresh = Emby.drawPicks(6)
+                        .filterNot { it.id == Emby.currentItem() }.take(5)
+                }
+                // The row is only replaced once its first picture is really on screen: a failed
+                // download must not leave the dots pointing at five films behind an old picture.
+                if (fresh.isNotEmpty() && Emby.stage(fresh.first())) {
+                    withContext(Dispatchers.Main) {
+                        embyPicks = fresh
+                        embyPickActive = 0
+                        // A new row starts at its first dot, which pushes in from the right.
+                        embyPickStep = 1
+                    }
+                    publishEmby()
+                    return@launch
+                }
+            }
+            // The row's next film first; anything else only when the row is empty or its picture
+            // would not download. A turn must always turn: it used to only prefetch when nothing
+            // was waiting, so the wallpaper could sit still for several ticks (the owner, 2026-12-13).
+            val next = if (row.isEmpty() || at < 0) null
+                       else row[(at + 1) % row.size]
+            val ok = (next != null && Emby.stage(next)) ||
+                (Emby.hasNext() && Emby.promoteNext()) ||
+                (Emby.prepareNext() && Emby.promoteNext()) ||
+                Emby.fetch()
+            if (ok) publishEmby()
+            // Only without a row is a film dealt in advance still what the next turn would use.
+            if (row.isEmpty()) prefetchEmby()
+        }
+    }
+
+    /** Deals the next film into the next files, off the main thread and off the drawing path. */
+    fun prefetchEmby() {
+        if (!started || !embyWanted() || !Emby.configured()) return
+        if (Emby.hasNext() || Emby.preparingNext()) return
+        scope.launch(Dispatchers.IO) { Emby.prepareNext() }
+    }
+
+    /** Reads the film just published and rebuilds the picture, logo and info panels on Home. */
+    private suspend fun publishEmby() {
+        // Decode off the main thread, at the size Home will draw it.
+        val logo = if (Emby.nameMode() == "logo") Emby.logo(640, 320)?.asImageBitmap() else null
+        val info = if (Emby.showInfo() || Emby.nameMode() == "text") Emby.info() else null
+        DiagLog.i("emby: publish ${Emby.currentItem()} mode=${Emby.nameMode()} logo=${logo != null} info=${info != null}")
+        // A fresh film for an Emby tile: bake its backdrop here, before publishing, so the tile
+        // goes straight from the previous picture to the new film rather than flashing the old
+        // film first (the owner, 2026-12-15).
+        val switching = selectedId == PER_APP && perApp[shownPerApp] == EMBY && embyTilePending
+        val baked = if (switching) withContext(Dispatchers.Default) {
+            Emby.picture(screenW, screenH)?.let { bmp ->
+                Images.shadeForHome(bmp) to Images.frost(bmp)
+            }
+        } else null
+        withContext(Dispatchers.Main) {
+            val previous = embyFilm
+            val shown = Emby.currentItem()
+            // The dots run left to right: stepping to a later one pushes the new picture in from
+            // the right, an earlier one from the left. A film dealt by the thirty-second turn or a
+            // refresh keeps the forward direction.
+            val from = embyPicks.indexOfFirst { it.id == previous }
+            val to = embyPicks.indexOfFirst { it.id == shown }
+            // Round the row it keeps going right: the fifth dot's turn wraps to the first and the
+            // picture still pushes in from the right rather than backwards from the left.
+            if (from >= 0 && to >= 0 && from != to) {
+                embyPickStep = if (to > from || (from == embyPicks.lastIndex && to == 0)) 1 else -1
+            } else if (to < 0) embyPickStep = 1
+            pictureVersion++
+            embyShownAt = SystemClock.elapsedRealtime()
+            embyLogo = logo
+            embyInfo = info
+            embyFilm = shown
+            // The row's flag for this film follows the logo just published: a pick rebuilt from
+            // the film on screen (currentPick in restore/refresh) could carry a stale one, and
+            // stepping back to it then dropped the logo instead of keeping it (2026-12-15).
+            val hasLogoNow = Emby.hasLogo()
+            if (embyPicks.any { it.id == shown && it.logo != hasLogoNow }) {
+                embyPicks = embyPicks.map { if (it.id == shown) it.copy(logo = hasLogoNow) else it }
+            }
+            // The dot of the film actually on the wallpaper leads the row, whichever path dealt
+            // it. Only a film from outside the five (a refresh, the first picture) needs a place:
+            // it goes to the head and the rest of the row stays, so the dots do not shuffle under
+            // the owner and the highlight does not fall back to the first one every turn.
+            if (embyPicks.none { it.id == embyFilm }) {
+                // With no row at all (e.g. right after a ban cleared the picture), rebuilding from
+                // the single current film left exactly one dot on Home. Draw a fresh five instead;
+                // drawPicks leads with the current film and the ban cache was invalidated on add.
+                if (embyPicks.isEmpty()) {
+                    drawEmbyPicks()
+                } else {
+                    val fresh = Emby.currentPick()
+                    if (fresh != null) {
+                        embyPicks = (listOf(fresh) + embyPicks.filterNot { it.key() == fresh.key() }).take(5)
+                        embyPickActive = 0
+                    } else embyPickActive = -1
+                }
+            } else embyPickActive = embyPicks.indexOfFirst { it.id == embyFilm }
+            // The card was cached from the old picture (or from the stand-in before the first
+            // one arrived); it must be made again, not read back.
+            synchronized(thumbs) { thumbs.remove(EMBY) }
+            if (selectedId == EMBY) rebuildBackdrop()
+            // In "Each App" the shown Emby tile takes the film just staged as its backdrop, the
+            // same global picture the main wallpaper uses; its baked still is deliberately not
+            // used (perAppBackdrop returns null for it). Rebuild for that case too.
+            if (selectedId == PER_APP && perApp[shownPerApp] == EMBY) {
+                if (switching && embyTilePending) {
+                    // Put the baked picture and the end of the hold in one frame: Home goes from
+                    // the held picture to the new film in a single push.
+                    backdropJob?.cancel()
+                    if (baked != null) {
+                        backdrop = baked.first.asImageBitmap()
+                        frosted = baked.second.asImageBitmap()
+                        embyGlassReady = true
+                    } else rebuildBackdrop()
+                    embyTilePending = false
+                    embyTileFrom = 0
+                    embyTileHeldFilm = false
+                } else rebuildBackdrop()
+            }
+            if (selectedId == PER_APP) {
+                preparePerApp(perApp.filterValues { it != EMBY }.keys.toList(), force = true)
+            }
+        }
+    }
+
+    /**
+     * Called after the phone page adds, edits, removes or switches an Emby connection. A new login
+     * is fetched at once; the old picture is kept when the server could not be reached, since that
+     * is better than a blank wallpaper while the NAS is off.
+     */
+    fun embyChanged(clearPicture: Boolean = false) {
+        if (clearPicture) {
+            Emby.clearPicture()
+            Emby.dropNext()
+            embyLogo = null
+            embyInfo = null
+            embyFilm = ""
+            embyPicks = emptyList()
+            embyPickActive = -1
+            embyPickChosen = false
+            embyTilePending = false
+            embyTileFrom = 0
+            embyTileHeldFilm = false
+        }
+        if (selectedId == EMBY || (selectedId == PER_APP && perApp[shownPerApp] == EMBY)) {
+            rebuildBackdrop()
+            refreshEmby(force = true)
+        }
+    }
+
+    /**
+     * Draws the five films for a visit to Home. The library is read off the drawing path and kept
+     * a minute in Emby, so a trip back through an app only reshuffles the row.
+     */
+    fun drawEmbyPicks() {
+        if (!started || !embyWanted() || !Emby.configured()) return
+        embyPicksJob?.cancel()
+        embyPicksJob = scope.launch(Dispatchers.IO) {
+            // At cold start the server is often still unreachable (Wi-Fi coming up, NAS asleep):
+            // Emby.drawPicks keeps the restored single film and returns an empty list. Retrying
+            // here fills the row as soon as the server answers, instead of leaving one dot on
+            // Home until the thirty-second turn draws a new five (the owner, 2026-12-15).
+            repeat(20) {
+                val list = runCatching { Emby.drawPicks(5) }.getOrDefault(emptyList())
+                if (list.isNotEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        embyPicks = list
+                        embyPickActive = list.indexOfFirst { it.id == Emby.currentItem() }
+                        embyPickChosen = embyPicksEngaged
+                    }
+                    return@launch
+                }
+                // A reachable library with no films will not fill the row by asking again.
+                if (!Emby.picksOffline()) return@launch
+                delay(1_500)
+            }
+        }
+    }
+
+    /**
+     * The focus is on the dots or has left them: the thirty-second turn waits only while a dot is
+     * under the focus, not for the rest of the visit. It used to stay out until Home was entered
+     * again, so after touching a dot the carousel looked dead (the owner, 2026-12-13).
+     */
+    fun setEmbyPicksEngaged(engaged: Boolean) {
+        embyPicksEngaged = engaged
+        embyPickChosen = engaged
+    }
+
+    /** Switches the shelf to the film behind a focused dot; the download runs off the main thread. */
+    fun showEmbyPick(index: Int) {
+        val pick = embyPicks.getOrNull(index) ?: return
+        if (embyPickActive == index && embyFilm == pick.id) return
+        val previous = embyPickActive
+        if (previous >= 0 && previous != index) embyPickStep = if (index > previous) 1 else -1
+        embyPickActive = index
+        embyPickChosen = true
+        scope.launch(Dispatchers.IO) {
+            if (Emby.stage(pick)) publishEmby()
+            else withContext(Dispatchers.Main) {
+                if (embyPickActive == index) embyPickActive = -1
+            }
+        }
+    }
+
+    /**
+     * "Each App": the focus reached a tile that chose the Emby library. Draw a fresh film from the
+     * library and turn it into the global Emby one, so the shelf, logo, details, play and ban all
+     * describe that film — the same path the main Emby wallpaper and the dots take, rather than a
+     * baked still. A film shown on a recent visit is skipped, so stepping through the tiles pulls
+     * new pictures instead of the same few over and over (the owner, 2026-12-14).
+     */
+    private fun showTileEmby(slot: Int) {
+        if (!started || !Emby.configured()) return
+        // One tile, one draw per short window: the three Home effects that fire on the same frame
+        // must not each deal a film. A different tile (a real step along the row) always draws.
+        val now = SystemClock.elapsedRealtime()
+        if (slot == embyTileDrawnSlot && now - embyTileDrawnAt < 1_200L) return
+        embyTileDrawnSlot = slot
+        embyTileDrawnAt = now
+        embyTileDrawJob?.cancel()
+        embyTileDrawJob = scope.launch(Dispatchers.IO) {
+            // Draw enough of the library to have a pick outside the ones just shown. drawPicks
+            // shuffles every call, so a revisit lands on a different film; a small library simply
+            // cycles once the recent list covers it all.
+            val pool = Emby.drawPicks(PER_APP_SLOTS + embyPicks.size + 8).distinctBy { it.key() }
+            if (pool.isEmpty()) { tileDrawFailed(slot); return@launch }
+            val pick = synchronized(embyTileRecent) {
+                val chosen = pool.firstOrNull { it.id != Emby.currentItem() && it.id !in embyTileRecent }
+                    ?: pool.firstOrNull { it.id != Emby.currentItem() }
+                    ?: pool.firstOrNull()
+                // Remember it for the next few visits, keeping the window smaller than the library
+                // so an ordinary-sized library never runs out of fresh films.
+                if (chosen != null) {
+                    embyTileRecent.add(chosen.id)
+                    while (embyTileRecent.size > minOf(pool.size - 1, 12)) embyTileRecent.removeAt(0)
+                }
+                chosen
+            }
+            if (pick == null) { tileDrawFailed(slot); return@launch }
+            // publishEmby (after the stage) makes this the wallpaper's film and rebuilds the
+            // backdrop; the tile has no baked still of its own (perAppBackdrop returns null for it).
+            if (Emby.stage(pick)) publishEmby() else tileDrawFailed(slot)
+        }
+    }
+
+    /** A draw for an Emby tile came to nothing: let the tile fall back to the film it had before. */
+    private suspend fun tileDrawFailed(slot: Int) {
+        withContext(Dispatchers.Main) {
+            if (embyTilePending && shownPerApp == slot) {
+                embyTilePending = false
+                embyTileFrom = 0
+                embyTileHeldFilm = false
+            }
+        }
+    }
+
     // ---- pictures ----
 
     private fun fileFor(w: Wallpaper): File? = when (w.kind) {
@@ -1197,6 +1722,8 @@ object Wallpapers {
         // sample the picker keeps (see [webhostPreview]) so the picture is not blank meanwhile.
         WallpaperKind.Webhost -> (webhostFile.takeIf { it.exists() } ?: webhostPreviewFile.takeIf { it.exists() })
             ?.let { Images.decodeCover(it, w, h) }
+        // Until the library has dealt its first backdrop, a built-in stands in rather than black.
+        WallpaperKind.Emby -> Emby.picture(w, h) ?: Gradients.render(Gradients.presets.first(), w, h)
     }
 
     /**
@@ -1305,6 +1832,8 @@ object Wallpapers {
             // Not kept when the host gave nothing: a later look tries again (the thumbnail used to
             // be blank while only the screensaver had ever asked the host, the owner 2026-11-14).
             WallpaperKind.Webhost -> webhostPreview(384, 216) ?: return Gradients.render(Gradients.presets.first(), 384, 216)
+            // The small copy kept beside the picture, so the card does not decode the full one.
+            WallpaperKind.Emby -> Emby.preview(384, 216) ?: return Gradients.render(Gradients.presets.first(), 384, 216)
             // The owner's icon for the input, as on its Home tile; the dark picture and its HDMI
             // mark stay for an input the library has none of (the owner, 2026-12-04).
             WallpaperKind.Source -> sourceIcon(wp.id, 384, 216)
@@ -1329,16 +1858,24 @@ object Wallpapers {
         val id = selectedId
         backdropJob = scope.launch {
             // Neither follows a picture of its own: "Follow App" takes the focused app's light,
-            // "Each App" the picture chosen for that app ([perAppBackdrop]).
-            if (id == AUTO || id == PER_APP) {
+            // "Each App" the picture chosen for that app ([perAppBackdrop]). The exception is an
+            // Emby tile: it uses the film staged into Emby's global state, so bake that picture
+            // here and let Home fall back to it (the owner, 2026-12-14).
+            val embyTile = id == PER_APP && perApp[shownPerApp] == EMBY && embyFilm.isNotBlank()
+            if (id == AUTO || (id == PER_APP && !embyTile)) {
                 backdrop = null
                 frosted = null
+                embyGlassReady = false
                 return@launch
             }
             rotatedOn = photoSlot()
-            val wp = resolve(id) ?: resolve(DEFAULT_FALLBACK)
+            val wp = if (embyTile) resolve(EMBY) else resolve(id) ?: resolve(DEFAULT_FALLBACK)
+            val embyPicture = embyTile || wp?.id == EMBY
             val key = wp?.let(::bakedKey)
-            if (key != null && key == bakedKey && backdrop != null) return@launch
+            if (key != null && key == bakedKey && backdrop != null) {
+                embyGlassReady = embyPicture
+                return@launch
+            }
             val (bmp, frost) = withContext(Dispatchers.Default) {
                 val picture = wp?.let { picture(it, screenW, screenH) }
                 // Frosted from the picture before the home shading: the glass sits low on the
@@ -1351,6 +1888,7 @@ object Wallpapers {
             backdrop = bmp?.asImageBitmap()
             val glass = frost?.asImageBitmap()
             frosted = glass
+            embyGlassReady = embyPicture && bmp != null
             // A moving wallpaper just chosen: its panels take this first picture (the film's
             // last stopped frame, or its poster) at once, so switching between Aerial, the
             // video carousel and one video changes the menu's background immediately rather
@@ -1379,6 +1917,7 @@ object Wallpapers {
             WallpaperKind.Live -> liveFrame.lastModified()
             WallpaperKind.Video -> if (videoFrameIsOf(wp.id)) videoFrame.lastModified() else 0L
             WallpaperKind.Webhost -> webhostFile.lastModified()
+            WallpaperKind.Emby -> Emby.pictureFile().lastModified()
             else -> 0L
         }
         // "clear": a film's picture baked unshaded, not one kept from when it was shaded.
@@ -1401,6 +1940,7 @@ object Wallpapers {
             backdrop = home.asImageBitmap()
             frosted = frost.asImageBitmap()
             bakedKey = key
+            embyGlassReady = key.startsWith("$EMBY|")
         }.onFailure { Log.w(TAG, "could not read the baked backdrop", it) }
     }
 
@@ -1830,7 +2370,9 @@ object Wallpapers {
                 films.map { Wallpaper(VIDEO_PREFIX + it.id, WallpaperKind.Video, it.name.substringBeforeLast('.').ifBlank { it.name }) }
         val inputs = sources.map { (id, name) -> Wallpaper(SOURCE_PREFIX + id, WallpaperKind.Source, name) }
         val webhost = Wallpaper(WEBHOST, WallpaperKind.Webhost, if (zh) "个人图床" else "My Image Host")
-        items = listOf(live) + videos + daily + builtins + photos + auto + perAppCard + listOf(webhost) + inputs
+        val emby = Wallpaper(EMBY, WallpaperKind.Emby, if (zh) "Emby 媒体库" else "Emby Library")
+        items = listOf(live) + videos + daily + builtins + photos + auto + perAppCard +
+            listOf(webhost, emby) + inputs
     }
 
     // A tile without its own choice ("Follow App" in the tile's picker) has no baked picture:

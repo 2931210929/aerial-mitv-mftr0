@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.text.format.DateFormat
+import android.widget.Toast
 import android.graphics.PorterDuff
 import android.graphics.Matrix
 import androidx.compose.ui.geometry.Offset
@@ -13,6 +14,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
@@ -20,30 +23,35 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import app.orchard.tv.ui.components.smoothBorder
+import app.orchard.tv.ui.components.smoothBackground
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -59,15 +67,25 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
@@ -75,6 +93,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntSize
@@ -88,10 +107,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.orchard.tv.R
 import app.orchard.tv.settings.AerialSettings
 import app.orchard.tv.settings.ClockHours
+import app.orchard.tv.wallpaper.Emby
 import app.orchard.tv.wallpaper.Images
 import app.orchard.tv.system.NetKind
 import app.orchard.tv.system.NetworkStatus
-import app.orchard.tv.ui.components.Dissolve
 import app.orchard.tv.ui.components.Pressable
 import app.orchard.tv.ui.components.frozen
 import app.orchard.tv.ui.components.PanelGlassTint
@@ -271,6 +290,22 @@ fun HomeBackground(
      * stopped on a new frame) — would keep the first app's light on the second page forever.
      */
     glassFollowsFocus: Boolean = false,
+    /**
+     * The picture's bottom edge in px, at rest: the middle of the first tile row. Not tied to the
+     * scroll or the shelf's lift, so the picture keeps its size while Home moves — following them
+     * made it swell out of the corner as Home settled (the owner, 2026-12-12). The left and the
+     * foot of the screen take its colours as a blur (see [drawPoster]).
+     */
+    posterBottom: () -> Float = { 0f },
+    /**
+     * The picture keeps the top right corner and the wash fills the rest, as on the Emby wallpaper;
+     * any other wallpaper is drawn whole, as it always was (the owner, 2026-12-12: only Emby).
+     */
+    poster: Boolean = false,
+    /** The new picture slides the old one off, as on the main Emby wallpaper; otherwise it dissolves in. */
+    push: Boolean = false,
+    /** 1: the new picture pushes in from the right; -1: from the left (the film dots). */
+    pushDirection: Int = 1,
 ) {
     val shade = remember { Images.homeShade.asImageBitmap() }
     Box(Modifier.fillMaxSize()) {
@@ -282,7 +317,7 @@ fun HomeBackground(
             drawImage(shade, dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()), filterQuality = FilterQuality.Low, alpha = stopped)
         }
         Box(Modifier.fillMaxSize().diagLayer("picture")) {
-            Pictures(backdrop, gridGlass ?: frosted, filmGlass.takeIf { glassAwaitsStop }, wallpaper, scroll, collapse, cover, filmStopped, toSaver, glassFollowsFocus)
+            Pictures(backdrop, gridGlass ?: frosted, filmGlass.takeIf { glassAwaitsStop }, wallpaper, scroll, collapse, cover, filmStopped, toSaver, glassFollowsFocus, posterBottom, poster, push, pushDirection)
         }
         if (saverImage != null) Canvas(Modifier.fillMaxSize()) {
             val a = saverReveal()
@@ -304,8 +339,11 @@ fun HomeBackground(
 }
 
 /**
- * The sharp picture and the grid's glass. A new wallpaper fades in over the old, which stays whole
- * beneath it: crossfaded, the screen dimmed half-way through.
+ * The sharp picture and the grid's glass. A new picture on the main Emby wallpaper pushes the old
+ * one off (the owner, 2026-12-13): from the right for the next film dot, from the left for the
+ * previous one. Every other wallpaper — a photo bed, a tile that chose the library — keeps its old
+ * dissolve, the new picture fading in over the whole old one (the owner, 2026-12-14: the push was
+ * meant for the film dots only, but had been applied to every wallpaper change).
  *
  * The glass the grid shows stays while it shows (issue #727): a new [frosted] of the same
  * [wallpaper] (the aerial film stopped somewhere new: the exact frame's glass a few seconds after
@@ -326,6 +364,10 @@ private fun Pictures(
     filmStopped: () -> Float,
     toSaver: () -> Float,
     glassFollowsFocus: Boolean = false,
+    posterBottom: () -> Float = { 0f },
+    poster: Boolean = false,
+    push: Boolean = false,
+    pushDirection: Int = 1,
 ) {
     // The grid's glass goes as the film carries on into the screensaver, as the apps do: the
     // screensaver over it is see-through, and the film showed frosted under it.
@@ -345,19 +387,43 @@ private fun Pictures(
         if (wallpaper == held.second) snapshotFlow { gridGlass() < 0.01f || moving() }.first { it }
         held = frosted to wallpaper
     }
-    Dissolve(
+    val reducedMotion = LocalReducedMotion.current
+    AnimatedContent(
         targetState = backdrop,
-        // 450 ms read as a cut from the sofa (2026-11-04, the owner asked for a visible fade on
-        // every wallpaper change). Two full-screen draws for the fade's length, but a wallpaper
-        // changes by hand, not a few times a minute.
-        durationMs = 650,
-        easing = Motion.EaseOut,
+        transitionSpec = {
+            if (reducedMotion) {
+                (fadeIn(snap()) togetherWith ExitTransition.None).using(null)
+            } else if (!push) {
+                // Every wallpaper but the main film dots dissolves in: the new picture fades over
+                // the whole old one, which stays beneath it, so the screen never dips to black
+                // half-way through (Dissolve's rule). This is how a photo bed always changed.
+                (
+                    fadeIn(tween(650, easing = Motion.EaseOut)) togetherWith
+                        ExitTransition.KeepUntilTransitionsFinished
+                ).using(null)
+            } else {
+                // The film dots: the new picture enters from the right as the old leaves to the
+                // left, so one always covers the half of the screen the other has just given up.
+                (
+                    slideInHorizontally(
+                        initialOffsetX = { width -> if (pushDirection >= 0) width else -width },
+                        animationSpec = tween(650, easing = Motion.EaseOut),
+                    ) togetherWith slideOutHorizontally(
+                        targetOffsetX = { width -> if (pushDirection >= 0) -width else width },
+                        animationSpec = tween(650, easing = Motion.EaseOut),
+                    )
+                ).using(null)
+            }
+        },
         modifier = Modifier.fillMaxSize(),
         label = "ambient",
     ) { bmp ->
         // In "Follow App" mode there is no frosted copy: the app's light is small and soft
         // already, so it makes the glass itself, changing with it.
         val own = remember(bmp, frosted == null) { bmp?.takeIf { frosted == null }?.let(::plateTinted) }
+        // The picture's own colours, blurred, for what it no longer covers. Made once per picture,
+        // as Images.frost is: it is only ever seen as a wash.
+        val wash = remember(bmp, poster) { if (poster) bmp?.let(::washOf) else null }
         Canvas(Modifier.fillMaxSize()) {
             val film = cover()
             // On the top row, the film alone through the window: nothing of Compose's full-screen.
@@ -370,7 +436,16 @@ private fun Pictures(
             // The sharp picture and the grid's glass cross only through the middle of the
             // scroll; each end is one full-screen draw.
             val g = gridGlass()
-            if (g < 0.99f && film < 0.99f) drawImage(bmp, dstSize = full, filterQuality = FilterQuality.Low, alpha = 1f - film)
+            if (g < 0.99f && film < 0.99f) {
+                val bottom = posterBottom()
+                if (!poster || wash == null || bottom < 8f) {
+                    drawImage(bmp, dstSize = full, filterQuality = FilterQuality.Low, alpha = 1f - film)
+                } else {
+                    // The picture in the corner over its own blur filling the screen: nothing to
+                    // join, so nothing to read as a seam (see [drawPoster]).
+                    drawPoster(bmp, wash, bottom, 1f - film)
+                }
+            }
             if (own != null && g > 0.01f) drawImage(own, dstSize = full, filterQuality = FilterQuality.Low, alpha = g)
         }
     }
@@ -402,6 +477,139 @@ private fun Pictures(
 }
 
 /**
+ * The picture blurred, to stand behind the sharp one over the whole screen. An eighth of the
+ * picture first, so the passes are cheap; three box passes at that size, wide enough that no
+ * highlight survives as a spot — shrunk to a handful of pixels and stretched back up, a few bright
+ * pixels came back as bright crosses (the owner, 2026-12-12). Drawn back up, it is its own colours
+ * with nothing in them to catch the eye.
+ */
+private fun washOf(bmp: ImageBitmap): ImageBitmap {
+    val src = bmp.asAndroidBitmap()
+    val w = (src.width / 8).coerceIn(32, 480)
+    val h = (src.height / 8).coerceIn(18, 270)
+    val mid = android.graphics.Bitmap.createScaledBitmap(src, w, h, true)
+    val px = IntArray(w * h)
+    mid.getPixels(px, 0, w, 0, 0, w, h)
+    mid.recycle()
+    boxBlur(px, w, h, (h / 7).coerceAtLeast(2), 3)
+    val out = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+    out.setPixels(px, 0, w, 0, 0, w, h)
+    return out.asImageBitmap()
+}
+
+/** [passes] box blurs of [px], [radius] either side, rows then columns: a blur wide and smooth. */
+private fun boxBlur(px: IntArray, w: Int, h: Int, radius: Int, passes: Int) {
+    if (radius < 1 || passes < 1) return
+    val line = IntArray(maxOf(w, h))
+    repeat(passes) {
+        for (y in 0 until h) {
+            val row = y * w
+            System.arraycopy(px, row, line, 0, w)
+            blurLine(line, w, radius)
+            System.arraycopy(line, 0, px, row, w)
+        }
+        for (x in 0 until w) {
+            for (y in 0 until h) line[y] = px[y * w + x]
+            blurLine(line, h, radius)
+            for (y in 0 until h) px[y * w + x] = line[y]
+        }
+    }
+}
+
+/** A running sum either way along [n] of [px], edges held: one pass of a box blur, in place. */
+private fun blurLine(px: IntArray, n: Int, radius: Int) {
+    if (n < 1) return
+    val span = radius * 2 + 1
+    var r = 0
+    var g = 0
+    var b = 0
+    for (i in -radius..radius) {
+        val c = px[i.coerceIn(0, n - 1)]
+        r += c ushr 16 and 0xFF
+        g += c ushr 8 and 0xFF
+        b += c and 0xFF
+    }
+    val out = IntArray(n)
+    for (i in 0 until n) {
+        out[i] = (0xFF shl 24) or ((r / span) shl 16) or ((g / span) shl 8) or (b / span)
+        val add = px[(i + radius + 1).coerceIn(0, n - 1)]
+        val sub = px[(i - radius).coerceIn(0, n - 1)]
+        r += (add ushr 16 and 0xFF) - (sub ushr 16 and 0xFF)
+        g += (add ushr 8 and 0xFF) - (sub ushr 8 and 0xFF)
+        b += (add and 0xFF) - (sub and 0xFF)
+    }
+    System.arraycopy(out, 0, px, 0, n)
+}
+
+/**
+ * The sharp picture in the screen's top right corner, its right edge on the screen's and its bottom
+ * edge at [bottom] — the middle of the first tile row — its aspect kept, over the same picture
+ * blurred ([wash]) filling the whole screen. One blur under one picture: the left of the screen and the
+ * foot are the picture carried on as its own soft colours, with no column or row stretched out
+ * beside it to meet it at a line (the owner, 2026-12-12: the joined bands read as a seam). The
+ * picture fades out over [POSTER_FEATHER] of its own width and height on the two edges that face
+ * the open screen, so the sharp end and the blur are one continuous field.
+ */
+private fun DrawScope.drawPoster(bmp: ImageBitmap, wash: ImageBitmap, bottom: Float, alpha: Float) {
+    val screenW = size.width.roundToInt()
+    val screenH = size.height.roundToInt()
+    if (screenW < 4 || screenH < 4) return
+    var h = bottom.coerceIn(1f, size.height)
+    var w = h * bmp.width / bmp.height
+    if (w > size.width) {
+        w = size.width
+        h = w * bmp.height / bmp.width
+    }
+    val x1 = (size.width - w).roundToInt().coerceIn(0, screenW)
+    val y1 = h.roundToInt().coerceIn(0, screenH)
+    val low = FilterQuality.Low
+    // The whole screen: the picture's own colours, blurred. Stretched to it, since a blur has no
+    // shape to keep, and drawn first so nothing is left to fill afterwards. Held down [POSTER_DIM]
+    // of the way, so the picture stands out of it and the eye rests on the picture.
+    drawImage(wash, dstSize = IntSize(screenW, screenH), filterQuality = low, alpha = alpha)
+    drawRect(Color.Black, alpha = POSTER_DIM * alpha)
+    if (x1 >= screenW - 4 || y1 < 8) return
+    // The picture itself, in a layer of its own for the fade: an alpha gradient only reaches the
+    // drawing through BlendMode.DstIn on one.
+    val featherX = (screenW - x1) * POSTER_FEATHER
+    val featherY = y1 * POSTER_FEATHER
+    drawIntoCanvas { canvas ->
+        canvas.saveLayer(Rect(x1.toFloat(), 0f, screenW.toFloat(), y1.toFloat()), Paint())
+        drawImage(
+            bmp, dstOffset = IntOffset(x1, 0), dstSize = IntSize(screenW - x1, y1),
+            filterQuality = low, alpha = alpha,
+        )
+        // Clear at the picture's left edge, whole a feather in.
+        drawRect(
+            brush = Brush.horizontalGradient(
+                0f to Color.Transparent, 1f to Color.Black,
+                startX = x1.toFloat(), endX = x1 + featherX,
+            ),
+            topLeft = Offset(x1.toFloat(), 0f),
+            size = Size(featherX, y1.toFloat()),
+            blendMode = BlendMode.DstIn,
+        )
+        // The same upward from the foot.
+        drawRect(
+            brush = Brush.verticalGradient(
+                0f to Color.Black, 1f to Color.Transparent,
+                startY = y1 - featherY, endY = y1.toFloat(),
+            ),
+            topLeft = Offset(x1.toFloat(), y1 - featherY),
+            size = Size((screenW - x1).toFloat(), featherY),
+            blendMode = BlendMode.DstIn,
+        )
+        canvas.restore()
+    }
+}
+
+/** How much of the picture's width and height its left and bottom edges fade out over. */
+private const val POSTER_FEATHER = 0.28f
+
+/** How far the blur behind the picture is held down, so the picture still stands out of it. */
+private const val POSTER_DIM = 0.38f
+
+/**
  * The plate under the top row, one layer over whatever is behind it: the picture, or the film
  * once stopped. It gives way only to a moving film, so the swap from the paused film to its
  * picture leaves it as it is. A new glass fades in over the old one, which stays whole beneath
@@ -416,7 +624,10 @@ private fun Pictures(
  */
 @Composable
 private fun Plate(glass: ImageBitmap?, film: ImageBitmap?, filmPlate: Boolean, deepSmoke: Boolean, plate: Rect?, scroll: () -> Float, collapse: Float, cover: () -> Float, filmStopped: () -> Float, toSaver: () -> Float, lift: () -> Float, stillOverFilm: Boolean = false) {
-    var shown by remember { mutableStateOf(glass) }
+    // `shownGlass` is the source whose bake is now in `top`, not necessarily the newest source:
+    // a new glass is only put on screen once its plate has been baked (see below).
+    var shownGlass by remember { mutableStateOf<ImageBitmap?>(null) }
+    var top by remember { mutableStateOf<ImageBitmap?>(null) }
     var under by remember { mutableStateOf<ImageBitmap?>(null) }
     val swap = remember { Animatable(1f) }
     fun visibility(): Float {
@@ -424,26 +635,8 @@ private fun Plate(glass: ImageBitmap?, film: ImageBitmap?, filmPlate: Boolean, d
         // [stillOverFilm]: the still plate over the film too, moving or not.
         return rest * (if (stillOverFilm) 1f else 1f - cover() * (1f - filmStopped())) * (1f - toSaver())
     }
-    LaunchedEffect(glass) {
-        if (glass === shown) return@LaunchedEffect
-        // Not on screen (a moving film, or the grid): the new glass simply takes over. Faded in
-        // over the old one, a plate appearing for a stopped film would flash the last film's colours.
-        if (visibility() < 0.05f) {
-            shown = glass
-            under = null
-            swap.snapTo(1f)
-            return@LaunchedEffect
-        }
-        under = shown.takeIf { swap.value > 0.5f } ?: under
-        shown = glass
-        swap.snapTo(0f)
-        swap.animateTo(1f, tween(450, easing = Motion.EaseOut))
-        under = null
-    }
-    // Each glass and each new frame is baked off the main thread. Baked while drawing, the film's
-    // frames held up a frame every few seconds (Xiaomi MiTV-MFTR0: frames of 50-70 ms), and the
-    // glass of a film that had just stopped took the main thread for about 37 ms of a menu's
-    // opening. A glass not baked yet is not drawn; until then the one before it stays.
+    // Each glass is baked off the main thread. Baked while drawing, the glass of a film that had
+    // just stopped took the main thread for about 37 ms of a menu's opening (Xiaomi MiTV-MFTR0).
     // [filmPlate] keys the bake: over a film nothing is baked (the film plate below), and once the
     // wallpaper is a picture again the same glass must bake then — keyed on the glass alone, the
     // plate stayed blank until a tile stepped and the glass changed (the owner, 2026-11-06).
@@ -457,8 +650,32 @@ private fun Plate(glass: ImageBitmap?, film: ImageBitmap?, filmPlate: Boolean, d
             bakePlate(plateTinted(glass, PlateTint), size, plate, with(density) { PlateCorner.toPx() }, with(density) { 1.2.dp.toPx() })
         }
     }
-    val top by produceState<ImageBitmap?>(null, shown, plate, screen, filmPlate) { value = baked(shown) }
-    val bottom by produceState<ImageBitmap?>(null, under, plate, screen, filmPlate) { value = baked(under) }
+    LaunchedEffect(glass, plate, screen, filmPlate) {
+        val next = baked(glass)
+        if (glass === shownGlass) {
+            // Same glass, freshly baked because the plate or the screen size changed: no fade.
+            top = next
+            under = null
+            swap.snapTo(1f)
+            return@LaunchedEffect
+        }
+        // Not on screen (a moving film, or the grid), or nothing on screen yet: no fade.
+        if (visibility() < 0.05f || (shownGlass == null && top == null)) {
+            shownGlass = glass
+            top = next
+            under = null
+            swap.snapTo(1f)
+            return@LaunchedEffect
+        }
+        // Keep the last plate whole until the new one is ready. The old code cleared `top` while
+        // baking, so every wallpaper change blanked the plate for a frame (the owner, 2026-12-13).
+        under = top.takeIf { swap.value > 0.5f } ?: under
+        shownGlass = glass
+        top = next
+        swap.snapTo(0f)
+        swap.animateTo(1f, tween(450, easing = Motion.EaseOut))
+        under = null
+    }
     var filmTop by remember { mutableStateOf<ImageBitmap?>(null) }
     var filmBottom by remember { mutableStateOf<ImageBitmap?>(null) }
     var smoke by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -529,7 +746,7 @@ private fun Plate(glass: ImageBitmap?, film: ImageBitmap?, filmPlate: Boolean, d
         val grow = PlateSwell.toPx() * (1f - rest)
         val r = plate.translate(0f, -scroll() - lift()).inflate(grow)
         val t = swap.value
-        val below = bottom.takeIf { under != null }
+        val below = under
         if (t < 1f) below?.let { drawBaked(it, r, alpha) }
         top?.let { drawBaked(it, r, if (below != null) alpha * t else alpha) }
     }
@@ -772,6 +989,394 @@ fun ShelfClock(
 }
 
 /**
+ * The current Emby film's logo, drawn where Home's clock was when the owner turns that switch on:
+ * fitted whole inside [modifier]'s box, kept at its own aspect, on the same side as the clock.
+ * Pinned to the box's top so its upper edge lines up with the status pill's upper edge; the caller
+ * sizes the box to the logo's aspect, leaving no gap above the details under it.
+ */
+@Composable
+fun ShelfLogo(logo: ImageBitmap, modifier: Modifier = Modifier, alignEnd: Boolean = false) {
+    Canvas(modifier) {
+        val scale = minOf(size.width / logo.width, size.height / logo.height)
+        val w = logo.width * scale
+        val h = logo.height * scale
+        val left = if (alignEnd) size.width - w else 0f
+        drawImage(
+            logo,
+            dstOffset = IntOffset(left.roundToInt(), 0),
+            dstSize = IntSize(w.roundToInt(), h.roundToInt()),
+            filterQuality = FilterQuality.High,
+        )
+    }
+}
+
+/** Home's tag line uses short country codes, as in the owner's example (`USA`). */
+internal val CountryCode = mapOf(
+    "usa" to "USA", "us" to "USA", "united states" to "USA", "united states of america" to "USA", "america" to "USA",
+    "uk" to "UK", "united kingdom" to "UK", "great britain" to "UK", "england" to "UK",
+    "china" to "CHN", "hong kong" to "HK", "macao" to "MO", "macau" to "MO", "taiwan" to "TW",
+    "japan" to "JPN", "south korea" to "KOR", "korea" to "KOR", "north korea" to "PRK",
+    "france" to "FRA", "germany" to "GER", "italy" to "ITA", "spain" to "ESP", "canada" to "CAN",
+    "australia" to "AUS", "new zealand" to "NZL", "russia" to "RUS", "india" to "IND",
+    "sweden" to "SWE", "norway" to "NOR", "denmark" to "DEN", "finland" to "FIN", "netherlands" to "NED",
+    "belgium" to "BEL", "switzerland" to "SUI", "austria" to "AUT", "poland" to "POL", "ireland" to "IRL",
+    "brazil" to "BRA", "mexico" to "MEX", "argentina" to "ARG", "chile" to "CHI", "colombia" to "COL",
+    "singapore" to "SGP", "thailand" to "THA", "malaysia" to "MAS", "indonesia" to "INA",
+    "philippines" to "PHI", "vietnam" to "VIE", "turkey" to "TUR", "israel" to "ISR",
+    "egypt" to "EGY", "south africa" to "RSA",
+    // Emby sometimes stores the Chinese full name instead of the English one.
+    "中国" to "CHN", "中国大陆" to "CHN", "中国大陆地区" to "CHN",
+    "中国香港特别行政区" to "HK", "中国香港" to "HK", "香港" to "HK", "香港特别行政区" to "HK",
+    "中国澳门特别行政区" to "MO", "中国澳门" to "MO", "澳门" to "MO", "澳门特别行政区" to "MO",
+    "中国台湾" to "TW", "中国台湾省" to "TW", "台湾" to "TW",
+    "美国" to "USA", "英国" to "UK", "日本" to "JPN", "韩国" to "KOR", "朝鲜" to "PRK",
+    "法国" to "FRA", "德国" to "GER", "意大利" to "ITA", "西班牙" to "ESP", "加拿大" to "CAN",
+    "澳大利亚" to "AUS", "新西兰" to "NZL", "俄罗斯" to "RUS", "印度" to "IND",
+    "瑞典" to "SWE", "挪威" to "NOR", "丹麦" to "DEN", "芬兰" to "FIN", "荷兰" to "NED",
+    "比利时" to "BEL", "瑞士" to "SUI", "奥地利" to "AUT", "波兰" to "POL", "爱尔兰" to "IRL",
+    "巴西" to "BRA", "墨西哥" to "MEX", "阿根廷" to "ARG", "智利" to "CHI", "哥伦比亚" to "COL",
+    "新加坡" to "SGP", "泰国" to "THA", "马来西亚" to "MAS", "印度尼西亚" to "INA",
+    "菲律宾" to "PHI", "越南" to "VIE", "土耳其" to "TUR", "以色列" to "ISR",
+    "埃及" to "EGY", "南非" to "RSA",
+)
+
+internal val GenreZh = mapOf(
+    "action" to "动作", "adventure" to "冒险", "animation" to "动画", "biography" to "传记",
+    "comedy" to "喜剧", "crime" to "犯罪", "documentary" to "纪录片", "drama" to "剧情",
+    "family" to "家庭", "fantasy" to "奇幻", "film-noir" to "黑色电影", "history" to "历史",
+    "horror" to "恐怖", "kids" to "儿童", "music" to "音乐", "musical" to "歌舞",
+    "mystery" to "悬疑", "news" to "新闻", "reality tv" to "真人秀", "romance" to "爱情",
+    "sci-fi" to "科幻", "science fiction" to "科幻", "soap" to "肥皂剧", "sport" to "运动",
+    "sports" to "运动", "talk show" to "脱口秀", "thriller" to "惊悚", "war" to "战争",
+    "western" to "西部", "tv movie" to "电视电影", "action adventure" to "动作冒险",
+)
+
+/** One chip per country and per genre, so a film with two of either shows two separate chips. */
+internal fun countryChips(raw: String): List<String> = raw.split('/', '、').mapNotNull { part ->
+    val key = part.trim().lowercase(Locale.ROOT)
+    (CountryCode[key] ?: key.uppercase(Locale.ROOT)).takeIf { it.isNotBlank() }
+}
+
+internal fun genreChips(raw: String): List<String> = raw.split('/').mapNotNull { part ->
+    val key = part.trim().lowercase(Locale.ROOT)
+    (GenreZh[key] ?: part.trim()).takeIf { it.isNotBlank() }
+}
+
+internal fun runtimeLabel(minutes: Int): String = if (minutes < 60) "${minutes}M"
+else {
+    val hours = minutes / 60
+    val rest = minutes % 60
+    if (rest == 0) "${hours}H" else "${hours}H${rest}M"
+}
+
+/** One thin rounded frame per value; countries and genres arrive as several values. */
+@Composable
+internal fun TagChips(tags: List<String>, alignEnd: Boolean, modifier: Modifier = Modifier) {
+    if (tags.isEmpty()) return
+    val style = Type.Callout.copy(color = Palette.Label)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val gap = 6.dp
+    val inset = 12.dp // the two horizontal 6 dp paddings inside a frame
+    BoxWithConstraints(modifier) {
+        val maxPx = with(density) { maxWidth.toPx() }
+        val gapPx = with(density) { gap.toPx() }
+        val insetPx = with(density) { inset.toPx() }
+        // Chips past the edge are dropped whole: no wrapping, no ellipsis, no half frame.
+        val shown = mutableListOf<String>()
+        var used = 0f
+        for (tag in tags) {
+            val width = measurer.measure(AnnotatedString(tag), style = style).size.width + insetPx
+            val need = width + if (shown.isEmpty()) 0f else gapPx
+            if (used + need > maxPx) break
+            used += need
+            shown.add(tag)
+        }
+        Row(
+            Modifier.align(if (alignEnd) Alignment.TopEnd else Alignment.TopStart),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            shown.forEach { tag ->
+                Box(
+                    Modifier
+                        .smoothBorder(1.dp, Color.White.copy(alpha = 0.45f), 6.dp)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    BasicText(tag, style = style, maxLines = 1, overflow = TextOverflow.Clip)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The synopsis in the height left to it. Wrapped lines are justified to both edges; the final line
+ * is drawn on its own, flush left inside a box 60% of the block's width with an ellipsis, so it is
+ * always left-aligned and stops at 60% however the text happens to break.
+ */
+@Composable
+internal fun OverviewText(
+    text: String,
+    style: TextStyle,
+    maxLines: Int,
+    alignEnd: Boolean,
+    /** Fraction of the block the ellipsised last line may fill — wallpaper 0.6, Emby saver 0.8. */
+    lastLineFraction: Float = 0.6f,
+) {
+    val measurer = rememberTextMeasurer()
+    val justified = style.copy(textAlign = TextAlign.Justify)
+    BoxWithConstraints {
+        val density = LocalDensity.current
+        val widthPx = with(density) { maxWidth.toPx() }.roundToInt().coerceAtLeast(1)
+        val heightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(0f)
+        // Lay the whole text out once to learn where the real line breaks fall. Alignment does not
+        // change wrapping, so measure with the plain style. Use the layout's own line bottoms to
+        // decide what fits: measuring a single glyph underestimates the last line by a pixel or two
+        // and cut the bottom off the fourth line on the TV.
+        val natural = measurer.measure(
+            AnnotatedString(text), style = style,
+            constraints = Constraints(maxWidth = widthPx),
+        )
+        var show = minOf(natural.lineCount, maxLines)
+        while (show > 0 && natural.getLineBottom(show - 1) > heightPx) show--
+        if (show > 0) {
+            val beforeLast = if (show > 1) natural.getLineEnd(show - 2) else 0
+            val lastRaw = text.substring(beforeLast)
+            Column {
+                if (show > 1) {
+                    // The whole text laid out and then clipped at the bottom of the line above the
+                    // last, rather than cut to a substring: a substring is a paragraph of its own,
+                    // so its final line is a paragraph's final line and Justify leaves it ragged —
+                    // the line above the synopsis's last came out left-aligned (the owner,
+                    // 2026-12-13). Laid out whole, every line but the true last is stretched, and
+                    // the ones below the clip are simply not seen.
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(with(density) { natural.getLineBottom(show - 2).toDp() })
+                            .clipToBounds(),
+                    ) {
+                        BasicText(
+                            text, style = justified,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+                // Its own line, its own lastLineFraction-wide box: flush left, ellipsised there.
+                BasicText(
+                    lastRaw, style = style.copy(textAlign = TextAlign.Start),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(lastLineFraction),
+                )
+            }
+        }
+    }
+}
+
+/** The capsule under the synopsis: tapping it hands the film to the Emby app. */
+@Composable
+private fun PlayButton(
+    playRequester: FocusRequester? = null,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    Pressable(
+        onClick = {
+            if (!Emby.play(context)) {
+                Toast.makeText(context, R.string.emby_play_unavailable, Toast.LENGTH_SHORT).show()
+            }
+        },
+        focusRequester = playRequester,
+        modifier = modifier.padding(top = 8.dp),
+    ) { state ->
+        // Inverted on focus: white pill with dark contents, clear pill with a white outline at rest.
+        val fg = if (state.focused) Color.Black else Color.White
+        Row(
+            Modifier
+                .then(if (state.focused) Modifier.smoothBackground(Color.White, 50.dp) else Modifier)
+                .smoothBorder(if (state.focused) 0.dp else 1.dp, fg, 50.dp)
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            GlyphIcon(Glyph.Play, fg, 17.dp)
+            BasicText(stringResource(R.string.emby_play), style = Type.Callout.copy(color = fg))
+        }
+    }
+}
+
+/**
+ * The current film's details under its logo on Home: one row of bordered chips, then the synopsis,
+ * then the play capsule. No scrim: the text's left edge is the block's left edge, level with the
+ * logo and the first tile's. Chips that do not fit the row are omitted. The capsule is measured
+ * before the synopsis area, so a tall logo can only shorten the synopsis (to five lines at most),
+ * never squeeze the capsule into a line; a short synopsis still lets the capsule move up.
+ */
+@Composable
+fun ShelfFilmInfo(
+    info: Emby.FilmInfo,
+    alignEnd: Boolean,
+    playRequester: FocusRequester? = null,
+    downRequester: FocusRequester? = null,
+    modifier: Modifier = Modifier,
+) {
+    val tags = buildList {
+        if (info.rating.isNotBlank()) add("★ ${info.rating}")
+        if (info.year.isNotBlank()) add(info.year)
+        addAll(countryChips(info.country))
+        if (info.minutes > 0) add(runtimeLabel(info.minutes))
+        addAll(genreChips(info.genres))
+    }
+    Column(
+        modifier,
+        horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
+    ) {
+        if (tags.isNotEmpty()) TagChips(tags, alignEnd, Modifier.padding(bottom = 4.dp))
+        // Non-weighted children are measured first: the capsule keeps its full height, and this
+        // weighted box gets only what is left. fill = false lets it shrink to the text, so the
+        // capsule still follows a short synopsis instead of being pinned to the block's bottom.
+        Box(Modifier.weight(1f, fill = false)) {
+            if (info.overview.isNotBlank()) {
+                OverviewText(
+                    info.overview,
+                    Type.Caption.copy(color = Palette.Label),
+                    maxLines = 5,
+                    alignEnd = alignEnd,
+                )
+            }
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PlayButton(playRequester)
+            // Both the play capsule and the ban button step down to the first row of tiles; the
+            // film dots are reached from the last row on the shelf (the owner's focus order,
+            // 2026-12-13).
+            BanButton(info.name, downRequester)
+        }
+    }
+}
+
+/**
+ * The broken-heart button beside [PlayButton]: bans the film on Home so it never turns up in the
+ * wallpaper again. The film's name and its current item id both go into the rule (either matches),
+ * and the wallpaper advances straight away so the banned picture is gone at once. A short bubble
+ * confirms; the details stay in the server log only.
+ */
+@Composable
+private fun BanButton(name: String, downRequester: FocusRequester? = null, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val below = downRequester
+    Pressable(
+        onClick = {
+            val ok = Emby.addBan(name, Emby.currentItem(), "")
+            if (ok) {
+                Wallpapers.embyChanged(clearPicture = true)
+                Toast.makeText(context, R.string.emby_banned, Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, R.string.emby_ban_failed, Toast.LENGTH_SHORT).show()
+            }
+        },
+        modifier = modifier
+            .then(if (below != null) Modifier.focusProperties { down = below } else Modifier)
+            .padding(top = 8.dp),
+    ) { state ->
+        // A square box with a full-radius corner is a circle. Kept a little shorter than the
+        // adjacent play capsule: a full circle reads taller than a pill of the same box height.
+        // Focusing fills it white and turns the broken heart red.
+        val focused = state.focused
+        Box(
+            Modifier
+                .width(28.dp)
+                .height(28.dp)
+                .then(if (focused) Modifier.smoothBackground(Color.White, 50.dp) else Modifier)
+                .smoothBorder(if (focused) 0.dp else 1.dp, Color.White, 50.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlyphIcon(Glyph.HeartBroken, if (focused) Palette.Red else Color.White, 15.dp)
+        }
+    }
+}
+
+/** `HH:MM`, in the clock's own 12/24-hour setting. */
+@Composable
+fun statusBarTimeText(now: LocalDateTime): String = timeText(now)
+
+/**
+ * The Emby clock slot: the film's logo or its title as text, and the film details, as one block.
+ * Its left and top edges come from the caller; [maxWidth] ends it at the second tile's right edge
+ * and [maxHeight] is the block's height, half the screen. The synopsis shows at most five lines,
+ * giving way to the play capsule when a tall logo leaves less room.
+ */
+@Composable
+fun ShelfEmbySpot(
+    logo: ImageBitmap?,
+    name: String?,
+    nameMode: String,
+    info: Emby.FilmInfo?,
+    alignEnd: Boolean,
+    maxWidth: Dp,
+    maxHeight: Dp,
+    playRequester: FocusRequester? = null,
+    downRequester: FocusRequester? = null,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier
+            .widthIn(max = maxWidth)
+            .height(maxHeight),
+        horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
+    ) {
+        when {
+            nameMode == "logo" && logo != null -> {
+                val logoWidth = minOf(320.dp, maxWidth)
+                val logoHeight = minOf(120.dp, logoWidth * logo.height.toFloat() / logo.width)
+                ShelfLogo(logo, Modifier.width(logoWidth).height(logoHeight), alignEnd)
+            }
+            nameMode == "text" && !name.isNullOrBlank() -> {
+                BasicText(
+                    name,
+                    style = Type.Title.copy(
+                        color = Palette.Label,
+                        fontSize = 40.sp,
+                        fontWeight = FontWeight.W900,
+                        shadow = Shadow(Color.Black.copy(alpha = 0.5f), Offset(0f, 2f), blurRadius = 12f),
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Clip,
+                )
+            }
+        }
+        if (info != null) {
+            ShelfFilmInfo(
+                info, alignEnd, playRequester, downRequester,
+                Modifier.padding(top = 6.dp),
+            )
+        }
+    }
+}
+
+/**
+ * The owner's "dim" wash, drawn full-screen behind Home's top-left contents: a black wash at 40%
+ * in the very corner, falling away along the diagonal so there is no hard edge or rectangle.
+ */
+@Composable
+fun EmbyCornerDim(visible: Boolean, modifier: Modifier = Modifier) {
+    if (!visible) return
+    Canvas(modifier.fillMaxSize().diagLayer("emby-dim")) {
+        drawRect(
+            brush = Brush.linearGradient(
+                colors = listOf(Color.Black.copy(alpha = 0.40f), Color.Black.copy(alpha = 0f)),
+                start = Offset.Zero,
+                end = Offset(size.width * 0.7f, size.height * 0.7f),
+            ),
+        )
+    }
+}
+
+/**
  * How far the clock has wandered with the screensaver ([saverDrift]), held once it ends: the time
  * goes back from where it was, the wander shrinking with the rest of the way ([toSaverClock]).
  * Dropped at once on waking, the time jumped up to 24 dp in the first frame of its way back.
@@ -900,6 +1505,8 @@ fun StatusPill(
     now: LocalDateTime,
     network: NetworkStatus,
     showTime: Boolean,
+    /** Show the time as the pill's first glyph, left of WiFi, when Emby owns the status-bar time. */
+    leadingTime: Boolean = false,
     enabled: Boolean,
     focusRequester: FocusRequester,
     onFocused: (Boolean) -> Unit,
@@ -928,6 +1535,9 @@ fun StatusPill(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (leadingTime) {
+                BasicText(timeText(now), style = Type.Headline.copy(color = fg, fontSize = 16.sp))
+            }
             val glyph = when (network.kind) {
                 NetKind.Wifi -> Glyph.Wifi
                 NetKind.Ethernet -> Glyph.Ethernet

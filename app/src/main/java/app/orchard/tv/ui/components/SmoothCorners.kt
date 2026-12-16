@@ -55,20 +55,29 @@ fun smoothMask(w: Int, h: Int, radius: Float, bottomRadius: Float = radius): Bit
         }.frozen()
     }
 
+/**
+ * Two sub-samples per axis for baked focus borders. A continuous corner drawn 1:1 has only one
+ * pixel of AA; the four arcs of a focus ring read as stairs on the TV. Four sub-samples per screen
+ * pixel turn each step into a ramp, the same fix the tile artwork got in web80 (2026-12-10).
+ */
+internal const val BORDER_SS = 2
+
 /** White in a band [width] wide just inside a [w]×[h] continuous outline, clear elsewhere; made once per size. */
 fun smoothRing(w: Int, h: Int, radius: Float, width: Float): Bitmap =
     baked(listOf("ring-in", w, h, radius, width)) {
-        createBitmap(w, h).also {
-            val canvas = Canvas(it)
-            canvas.drawPath(
+        val big = createBitmap(w * BORDER_SS, h * BORDER_SS)
+        Canvas(big).apply {
+            scale(BORDER_SS.toFloat(), BORDER_SS.toFloat())
+            drawPath(
                 smoothRectPath(Rect(0f, 0f, w.toFloat(), h.toFloat()), radius).asAndroidPath(),
                 Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE },
             )
-            canvas.drawPath(
+            drawPath(
                 smoothRectPath(Rect(width, width, w - width, h - width), (radius - width).coerceAtLeast(0f)).asAndroidPath(),
                 Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) },
             )
-        }.frozen()
+        }
+        boxFit(big, w, h).also { big.recycle() }.frozen()
     }
 
 /**
@@ -128,6 +137,57 @@ fun Modifier.smoothBorder(width: Dp, color: Color, radius: Dp): Modifier = drawW
  * under the top row is every frame of a scroll (Xiaomi MFTR0: 4ms -> 13ms to issue a frame).
  */
 fun Bitmap.frozen(): Bitmap = copy(Bitmap.Config.ARGB_8888, false).also { recycle() }
+
+/**
+ * Area-averages [src] into [w]×[h]: each destination pixel is the coverage-weighted mean of the
+ * source pixels under it. Unlike a bilinear matrix scale this reads every source pixel, so thin
+ * diagonal and curved detail survives the shrink instead of turning into stairs. Premultiplied:
+ * a transparent source pixel contributes coverage but no colour, so an anti-aliased edge keeps its
+ * hue when folded down. Shared by the tile artwork and the baked focus borders.
+ */
+internal fun boxFit(src: Bitmap, w: Int, h: Int): Bitmap {
+    val sw = src.width
+    val sh = src.height
+    val pixels = IntArray(sw * sh)
+    src.getPixels(pixels, 0, sw, 0, 0, sw, sh)
+    val out = IntArray(w * h)
+    for (y in 0 until h) {
+        val y0 = y.toFloat() * sh / h
+        val y1 = (y + 1).toFloat() * sh / h
+        val iy0 = y0.toInt()
+        val iy1 = minOf(sh, kotlin.math.ceil(y1).toInt())
+        for (x in 0 until w) {
+            val x0 = x.toFloat() * sw / w
+            val x1 = (x + 1).toFloat() * sw / w
+            val ix0 = x0.toInt()
+            val ix1 = minOf(sw, kotlin.math.ceil(x1).toInt())
+            var r = 0f; var g = 0f; var b = 0f; var a = 0f; var wt = 0f
+            for (sy in iy0 until iy1) {
+                val wy = minOf(y1, sy + 1f) - maxOf(y0, sy.toFloat())
+                if (wy <= 0f) continue
+                for (sx in ix0 until ix1) {
+                    val wx = minOf(x1, sx + 1f) - maxOf(x0, sx.toFloat())
+                    if (wx <= 0f) continue
+                    val weight = wx * wy
+                    wt += weight
+                    val c = pixels[sy * sw + sx]
+                    val ca = ((c ushr 24) and 0xFF).toFloat()
+                    if (ca <= 0f) continue
+                    r += ((c shr 16) and 0xFF) * ca * weight
+                    g += ((c shr 8) and 0xFF) * ca * weight
+                    b += (c and 0xFF) * ca * weight
+                    a += ca * weight
+                }
+            }
+            if (wt <= 0f || a <= 0f) { out[y * w + x] = 0; continue }
+            out[y * w + x] = (((a / wt + 0.5f).toInt().coerceIn(0, 255)) shl 24) or
+                (((r / a + 0.5f).toInt().coerceIn(0, 255)) shl 16) or
+                (((g / a + 0.5f).toInt().coerceIn(0, 255)) shl 8) or
+                ((b / a + 0.5f).toInt().coerceIn(0, 255))
+        }
+    }
+    return createBitmap(w, h).also { it.setPixels(out, 0, w, 0, 0, w, h) }
+}
 
 private val bakes = object : LinkedHashMap<List<Any>, Any>(16, 0.75f, true) {
     // Sizes come and go with layout (a panel opens, the screen rotates); a few dozen is plenty.

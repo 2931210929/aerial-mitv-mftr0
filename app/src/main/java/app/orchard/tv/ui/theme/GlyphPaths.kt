@@ -50,4 +50,7 @@ internal object GlyphPaths {
     // A child's face with a curl, drawn by hand in the same box and style (no Material symbol fits).
     const val KIDS = "M480-800a330 330 0 1 1 0 660a330 330 0 1 1 0-660ZM375-500a48 48 0 1 0 0-96a48 48 0 1 0 0 96ZM585-500a48 48 0 1 0 0-96a48 48 0 1 0 0 96ZM480-250q60 0 107-32t68-86q4-11-2.5-20.5T633-398H327q-12 0-18.5 9.5T306-368q21 54 68 86t106 32ZM452-806q-14-46 8-82t62-42q20-3 26 13t-9 25q-22 9-30 30t-3 54Z"
     const val HOME = "M160-200v-360q0-19 8.5-36t23.5-28l240-180q21-16 48-16t48 16l240 180q15 11 23.5 28t8.5 36v360q0 33-23.5 56.5T720-120H600q-17 0-28.5-11.5T560-160v-200q0-17-11.5-28.5T520-400h-80q-17 0-28.5 11.5T400-360v200q0 17-11.5 28.5T360-120H240q-33 0-56.5-23.5T160-200Z"
+    // Material heart_broken, converted from the 24px baseline (x*40, y*40-960): a filled heart
+    // split by the zig-zag crack. Used for "ban this film" on Home.
+    const val HEART_BROKEN = "M660-840c-38.4 0-76 10-109.2 27.6L480-600h120l-120 400 40-360h-120l61.6-215.6C418.8-815.6 360.4-840 300-840C176.8-840 80-743.2 80-620c0 165.2 166.4 287.2 400 500c218.8-197.6 400-330.4 400-500C880-743.2 783.2-840 660-840Z"
 }

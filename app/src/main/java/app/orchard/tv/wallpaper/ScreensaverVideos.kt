@@ -17,6 +17,7 @@ object ScreensaverVideos {
     const val MAX_FILE_BYTES = 2_000_000_000L
     /** Always left free on the TV, whatever the films' share allows. */
     private const val KEEP_FREE_BYTES = 1024L * 1024 * 1024
+    private const val MIN_KEEP_FREE_BYTES = 256L * 1024 * 1024
     private const val MAX_VIDEOS = 64
     private val idPattern = Regex("[a-f0-9]{32}")
 
@@ -44,9 +45,18 @@ object ScreensaverVideos {
         val films = all(context)
         if (films.size >= MAX_VIDEOS) return 0
         val stored = films.sumOf { it.file.length() }
-        val free = directory(context).usableSpace + pending
-        return minOf((free + stored) / 2 - stored, free - KEEP_FREE_BYTES, MAX_FILE_BYTES).coerceAtLeast(0)
+        val dir = directory(context)
+        val free = dir.usableSpace + pending
+        return minOf((free + stored) / 2 - stored, free - keepFree(dir.totalSpace), MAX_FILE_BYTES).coerceAtLeast(0)
     }
+
+    /**
+     * What is always left free: [KEEP_FREE_BYTES], or an eighth of a smaller data partition, at
+     * least [MIN_KEEP_FREE_BYTES]. A small partition with under 1 GB free used to refuse every
+     * video upload even though most of it was free (upstream #1975).
+     */
+    internal fun keepFree(totalBytes: Long): Long =
+        if (totalBytes <= 0) KEEP_FREE_BYTES else minOf(KEEP_FREE_BYTES, totalBytes / 8).coerceAtLeast(MIN_KEEP_FREE_BYTES)
 
     /**
      * A film sent as the request body, [length] bytes, written straight into the library's directory:

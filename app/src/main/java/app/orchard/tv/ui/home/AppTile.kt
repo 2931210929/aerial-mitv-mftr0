@@ -94,6 +94,7 @@ import app.orchard.tv.settings.FocusStyle
 import app.orchard.tv.system.Sounds
 import app.orchard.tv.ui.components.isSelect
 import app.orchard.tv.ui.components.baked
+import app.orchard.tv.ui.components.boxFit
 import app.orchard.tv.ui.components.frozen
 import app.orchard.tv.ui.components.smoothMask
 import app.orchard.tv.ui.components.smoothRectPath
@@ -157,6 +158,8 @@ fun AppTile(
     modifier: Modifier = Modifier,
     /** Last tile of its row: Right stops here instead of finding the status pill above (#211). */
     rowEnd: Boolean = false,
+    /** Down from the last row of the shelf goes to the film dots, not straight into the grid. */
+    downFocusRequester: FocusRequester? = null,
     /** False on the glass plate: the top row shows no names there, as on tvOS 26. */
     showName: Boolean = true,
     /** The name sits on the glass plate, which ends just under it: it does not step down past the focus frame. */
@@ -402,7 +405,10 @@ fun AppTile(
                         },
                     )
                 }
-                .focusProperties { if (rowEnd) right = FocusRequester.Cancel }
+                .focusProperties {
+                    if (rowEnd) right = FocusRequester.Cancel
+                    if (downFocusRequester != null) down = downFocusRequester
+                }
                 .focusable(enabled),
         ) {
             Spacer(Modifier.fillMaxSize().drawWithCache {
@@ -511,7 +517,11 @@ fun AppTile(
                 Modifier
                     .size(width, height)
                     .graphicsLayer {
-                        zoom(scale)
+                        // Same 1:1 settled rule as the tile's face (see the face's layer above): once
+                        // the focus spring settles the frame is baked at focused pixel size, so a
+                        // second GPU zoom here would resample its thin white arcs into stairs. In
+                        // flight the rest-size frame still zooms with the tile (2026-12-10).
+                        if (scale < FOCUSED_SCALE - 0.005f) zoom(scale)
                         rotationY = leanY.value
                         rotationX = leanX.value
                         rotationZ = wobble?.value ?: 0f
@@ -524,12 +534,26 @@ fun AppTile(
                         compositingStrategy = CompositingStrategy.ModulateAlpha
                     },
             ) {
+                // Bake at the settled tile's native pixel size, as the face does, so each baked
+                // sub-sample lands on one screen pixel. In flight use the rest size; the layer's
+                // zoom covers the difference until the spring settles.
+                val w = size.width.roundToInt()
+                val h = size.height.roundToInt()
+                val settled = scale >= FOCUSED_SCALE - 0.005f
+                val pw = if (settled) focusedPx(size.width) else w
+                val ph = if (settled) focusedPx(size.height) else h
+                val k = pw.toFloat() / w
+                val gap = RingGap.toPx() * k
                 // The frame grows out from the tile to its place: drawn at its full gap, pulled in
                 // by what the gap still lacks.
-                val frame = ringFrame(size.width.roundToInt(), size.height.roundToInt(), Corner.toPx(), RingGap.toPx(), RingWidth.toPx(), 1.dp.toPx())
-                val e = frame.ext - RingGap.toPx() * 0.6f * (1f - ringIn)
-                translate(-e, -e) {
-                    scale((size.width + 2 * e) / frame.image.width, (size.height + 2 * e) / frame.image.height, pivot = Offset.Zero) {
+                val frame = ringFrame(pw, ph, Corner.toPx() * k, gap, RingWidth.toPx() * k, 1.dp.toPx() * k)
+                val e = frame.ext - gap * 0.6f * (1f - ringIn)
+                // When the layer stops zooming, centre the bigger frame on the tile it replaces,
+                // exactly as the face does, or every drawn pixel sits half a tile off.
+                val cx = if (settled) (w - pw) / 2f else 0f
+                val cy = if (settled) (h - ph) / 2f else 0f
+                translate(cx - e, cy - e) {
+                    scale((pw + 2 * e) / frame.image.width, (ph + 2 * e) / frame.image.height, pivot = Offset.Zero) {
                         drawImage(frame.image)
                     }
                 }
@@ -698,58 +722,6 @@ private fun tileFace(back: ImageBitmap, w: Int, h: Int, radius: Float, rimWidth:
     return out.frozen().asImageBitmap()
 }
 
-/**
- * Area-averages [src] into a [w]x[h] bitmap: each destination pixel is the coverage-weighted mean
- * of the source pixels under it. Unlike a bilinear matrix scale this reads every source pixel, so
- * thin diagonal and curved detail survives the shrink instead of turning into stairs.
- *
- * Premultiplied: a transparent source pixel contributes coverage but no colour, so the
- * anti-aliased edge of a shape keeps its hue when it is folded down.
- */
-private fun boxFit(src: Bitmap, w: Int, h: Int): Bitmap {
-    val sw = src.width
-    val sh = src.height
-    val pixels = IntArray(sw * sh)
-    src.getPixels(pixels, 0, sw, 0, 0, sw, sh)
-    val out = IntArray(w * h)
-    for (y in 0 until h) {
-        val y0 = y.toFloat() * sh / h
-        val y1 = (y + 1).toFloat() * sh / h
-        val iy0 = y0.toInt()
-        val iy1 = minOf(sh, kotlin.math.ceil(y1).toInt())
-        for (x in 0 until w) {
-            val x0 = x.toFloat() * sw / w
-            val x1 = (x + 1).toFloat() * sw / w
-            val ix0 = x0.toInt()
-            val ix1 = minOf(sw, kotlin.math.ceil(x1).toInt())
-            var r = 0f; var g = 0f; var b = 0f; var a = 0f; var wt = 0f
-            for (sy in iy0 until iy1) {
-                val wy = minOf(y1, sy + 1f) - maxOf(y0, sy.toFloat())
-                if (wy <= 0f) continue
-                for (sx in ix0 until ix1) {
-                    val wx = minOf(x1, sx + 1f) - maxOf(x0, sx.toFloat())
-                    if (wx <= 0f) continue
-                    val weight = wx * wy
-                    wt += weight
-                    val c = pixels[sy * sw + sx]
-                    val ca = ((c ushr 24) and 0xFF).toFloat()
-                    if (ca <= 0f) continue
-                    r += ((c shr 16) and 0xFF) * ca * weight
-                    g += ((c shr 8) and 0xFF) * ca * weight
-                    b += (c and 0xFF) * ca * weight
-                    a += ca * weight
-                }
-            }
-            if (wt <= 0f || a <= 0f) { out[y * w + x] = 0; continue }
-            out[y * w + x] = (((a / wt + 0.5f).toInt().coerceIn(0, 255)) shl 24) or
-                (((r / a + 0.5f).toInt().coerceIn(0, 255)) shl 16) or
-                (((g / a + 0.5f).toInt().coerceIn(0, 255)) shl 8) or
-                ((b / a + 0.5f).toInt().coerceIn(0, 255))
-        }
-    }
-    return createBitmap(w, h).also { it.setPixels(out, 0, w, 0, 0, w, h) }
-}
-
 /** The tile's rim: a hairline just inside its continuous outline, white at [alpha] on clear. */
 private fun tileRim(w: Int, h: Int, radius: Float, width: Float, alpha: Float = 1f): ImageBitmap = baked(listOf("tile-rim", w, h, radius, width, alpha)) {
     val bitmap = createBitmap(w, h)
@@ -791,28 +763,50 @@ private fun ringFrame(w: Int, h: Int, corner: Float, gap: Float, width: Float, d
         val out = gap + width / 2
         val halo = gap + width + dp
         val ext = ceil(halo + dp + 1f)
-        val bitmap = createBitmap(w + 2 * ext.toInt(), h + 2 * ext.toInt())
-        val canvas = android.graphics.Canvas(bitmap).apply { translate(ext, ext) }
-        // Each line follows the tile's continuous corner, centred [d] outside its edge.
-        fun around(d: Float) = smoothRectPath(Rect(-d, -d, w + d, h + d), corner + d).asAndroidPath()
-        fun line(lineWidth: Float, color: Color) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = lineWidth
-            this.color = color.toArgb()
+        val bw = w + 2 * ext.toInt()
+        val bh = h + 2 * ext.toInt()
+        val ss = FACE_SS
+        // Each band is a FILL of its outer outline followed by a CLEAR of the inner one. Skia draws
+        // a round rect as one primitive: its straight edge meets the arc at an analytically exact
+        // tangent, so there is no bezier join to flatten into a step. The continuous-corner path
+        // was smooth along the arc but left visible stairs exactly where its cubic transition met
+        // the straight edge (2026-12-10). Bands are laid outermost first and do not overlap, so a
+        // later CLEAR never cuts into an earlier one.
+        val big = createBitmap(bw * ss, bh * ss)
+        val canvas = android.graphics.Canvas(big).apply {
+            scale(ss.toFloat(), ss.toFloat())
+            translate(ext, ext)
+        }
+        fun band(outer: Float, inner: Float, paint: Paint) {
+            canvas.drawRoundRect(-outer, -outer, w + outer, h + outer, corner + outer, corner + outer, paint)
+            canvas.drawRoundRect(
+                -inner, -inner, w + inner, h + inner, corner + inner, corner + inner,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) },
+            )
         }
         // A faint dark edge outside the white one keeps the frame visible over bright sky or snow.
-        canvas.drawPath(around(halo), line(2 * dp, Color.Black.copy(alpha = 0.3f)))
+        band(halo + dp, halo - dp, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.Black.copy(alpha = 0.3f).toArgb()
+        })
         // Lit like the glass it sits on: brightest where light falls from the top left and at the
         // far corner, still near white everywhere so it reads from across the room.
-        canvas.drawPath(around(out), line(width, Color.White).apply {
+        band(out + width / 2, out - width / 2, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 -out, -out, w + out, h + out,
-                intArrayOf(Color.White.toArgb(), Color.White.copy(alpha = 0.78f).toArgb(), Color.White.copy(alpha = 0.94f).toArgb()),
+                intArrayOf(
+                    Color.White.toArgb(),
+                    Color.White.copy(alpha = 0.78f).toArgb(),
+                    Color.White.copy(alpha = 0.94f).toArgb(),
+                ),
                 floatArrayOf(0f, 0.45f, 1f),
                 Shader.TileMode.CLAMP,
             )
         })
         // A thin inner line of light, the glass's thickness.
-        canvas.drawPath(around(out - width / 2 - 0.75f * dp), line(dp, Color.White.copy(alpha = 0.35f)))
-        RingFrame(bitmap.frozen().asImageBitmap(), ext)
+        band(out - width / 2 - 0.25f * dp, out - width / 2 - 1.25f * dp, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.White.copy(alpha = 0.35f).toArgb()
+        })
+        val small = boxFit(big, bw, bh)
+        big.recycle()
+        RingFrame(small.frozen().asImageBitmap(), ext)
     }

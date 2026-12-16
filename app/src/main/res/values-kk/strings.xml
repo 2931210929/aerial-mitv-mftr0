@@ -104,6 +104,8 @@
     <string name="ss_flipclock">Флип-сағат</string>
     <string name="ss_flipclock_hint">24 сағаттық форматтағы аударылатын карточкалар: сағат, минут, секунд</string>
     <string name="ss_webhost">Хостым</string>
+    <string name="ss_emby">Emby кітапханасы</string>
+    <string name="ss_emby_hint">Emby кітапханасынан әр 30 секунд сайын жаңа фильм, аты мен сипаттамасы төменгі сол жақта; оңға — келесі фильм.</string>
     <string name="wh_pick">Сурет хостингі</string>
     <string name="wh_all_agg">Барлығы біріккен</string>
     <string name="wh_host_name">Хост %1$s</string>

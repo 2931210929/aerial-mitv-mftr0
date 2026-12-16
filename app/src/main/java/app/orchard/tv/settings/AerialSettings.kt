@@ -200,6 +200,9 @@ object AerialSettings {
     /** The place name (or the daily picture's title) bottom left over the aerial and photo screensavers. */
     var screensaverCaption by mutableStateOf(true); private set
 
+    /** The film's name, tags and synopsis bottom left over the Emby screensaver (owner, 2026-12-15). */
+    var screensaverEmbyInfo by mutableStateOf(true); private set
+
     /** Every app's name under its tile, not only the focused one's (issue #28), the top row's on the glass plate too. */
     private var chosenAllNames by mutableStateOf(false)
 
@@ -299,6 +302,7 @@ object AerialSettings {
         screensaverClock = prefs.getBoolean("screensaver_clock", true)
         flipClockSeconds = prefs.getBoolean("flipclock_seconds", true)
         screensaverCaption = prefs.getBoolean("screensaver_caption", true)
+        screensaverEmbyInfo = prefs.getBoolean("screensaver_emby_info", true)
         // Before 1.28 this was on or off; on meant whichever sounds Aerial played.
         uiSounds = UiSounds.of(prefs.getString("ui_sounds_kind", null)) ?: when {
             !prefs.getBoolean("ui_sounds", true) -> UiSounds.Off
@@ -448,6 +452,11 @@ object AerialSettings {
     fun chooseScreensaverCaption(on: Boolean) {
         screensaverCaption = on
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putBoolean("screensaver_caption", on) }
+    }
+
+    fun chooseScreensaverEmbyInfo(on: Boolean) {
+        screensaverEmbyInfo = on
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit { putBoolean("screensaver_emby_info", on) }
     }
 
     fun chooseBackStartsScreensaver(on: Boolean) {

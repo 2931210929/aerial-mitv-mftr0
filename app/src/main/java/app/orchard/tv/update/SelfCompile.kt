@@ -140,7 +140,7 @@ object SelfCompile {
      * leave Home down while a screensaver or another app is in front. MainActivity is singleTask,
      * so the alarm's second arrival only brings an already-running Home to the front (2026-12-04).
      */
-    private fun restartHome(context: Context) {
+    internal fun restartHome(context: Context) {
         val app = context.applicationContext
         val intent = Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val pending = runCatching {

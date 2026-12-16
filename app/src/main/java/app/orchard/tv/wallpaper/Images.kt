@@ -60,7 +60,7 @@ object Images {
     }
 
     /** [file] decoded no larger than needed for [w]×[h], and turned upright. */
-    private fun decodeUpright(file: File, w: Int, h: Int): Bitmap? {
+    fun decodeUpright(file: File, w: Int, h: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null

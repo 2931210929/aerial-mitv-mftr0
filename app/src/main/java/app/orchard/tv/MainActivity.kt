@@ -69,6 +69,7 @@ import app.orchard.tv.guard.GuardSetup
 import app.orchard.tv.guard.HomeGuardService
 import app.orchard.tv.ui.home.FilmAfterInput
 import app.orchard.tv.ui.home.HomeScreen
+import app.orchard.tv.ui.home.SaverKey
 import app.orchard.tv.ui.home.WakeSplash
 import app.orchard.tv.ui.home.AerialStart
 import app.orchard.tv.ui.home.LiveFilm
@@ -1000,7 +1001,7 @@ class MainActivity : ComponentActivity() {
         // Not with "System": the firmware's screensaver is wanted then, and holding the screen on
         // held it off (Xiaomi's starts on its own timer, screen_saver_timeout).
         val keepOn = Wallpapers.screensaver != ScreensaverMode.System &&
-            if (never) screenNeverOff() else holdsOffTheDream()
+            if (never) screenNeverOff() else holdsOffTheDream() || holdsOffTheFirmware()
         val held = window.attributes.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
         if (keepOn && !held) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // Let go once it is no longer wanted, as when "System" is chosen after a delay that held
@@ -1026,11 +1027,27 @@ class MainActivity : ComponentActivity() {
 
     private fun idleBeforeScreensaver(): Long {
         val chosen = AerialSettings.screensaverMinutes * 60_000L
+        // The firmware's own screensaver (Xiaomi keeps it in screen_saver_timeout, 2 minutes on
+        // this TV) used to cap every choice: 5, 10 and 20 minutes all came out as about 2. When
+        // the chosen delay is longer, Home now holds the firmware's off with FLAG_KEEP_SCREEN_ON
+        // (see restartIdleTimer) and starts its own at the chosen time instead.
+        val firmware = firmwareScreensaverDelay()
+        if (firmware != null && firmware > 0) {
+            val ahead = maxOf(30_000L, firmware - 15_000L)
+            return when {
+                // Longer than the firmware's own delay: hold it off and start at the chosen time.
+                chosen > firmware -> chosen
+                // Shorter: start at the chosen time, well before the firmware's.
+                chosen <= ahead -> chosen
+                // Within the last 15 seconds before the firmware: start just ahead of it.
+                else -> ahead
+            }
+        }
         // Where Aerial's dream is the TV's screensaver, the TV starts it on its own after
         // screen_off_timeout (TCL MT5879: 2 minutes); Home starts its own first, so that the
         // aerial wallpaper's film can carry on (startScreensaver).
-        val firmware = firmwareScreensaverDelay() ?: dreamDelay()?.takeUnless { holdsOffTheDream() }
-        return if (firmware != null && firmware > 0) minOf(chosen, maxOf(30_000L, firmware - 15_000L))
+        val dream = dreamDelay()?.takeUnless { holdsOffTheDream() }
+        return if (dream != null && dream > 0) minOf(chosen, maxOf(30_000L, dream - 15_000L))
         else chosen
     }
 
@@ -1055,6 +1072,16 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
+     * The chosen delay is longer than the firmware's own screensaver (Xiaomi's
+     * screen_saver_timeout, 2 minutes): Home keeps the screen on until its own timer is due, or
+     * the firmware would replace every 5, 10 and 20 minute choice with its 2 minutes.
+     */
+    private fun holdsOffTheFirmware(): Boolean {
+        val firmware = firmwareScreensaverDelay() ?: return false
+        return AerialSettings.screensaverMinutes * 60_000L > firmware
+    }
+
+    /**
      * @param woken true only when the viewer pressed a key or touched the screen to end the
      *   screensaver; a screen that ended on its own (focus lost, Home left) must not pull the
      *   paused player back over the viewer's next move.
@@ -1062,6 +1089,7 @@ class MainActivity : ComponentActivity() {
     private fun hideScreensaver(woken: Boolean = false) {
         if (vm.screensaverVisible) DiagLog.i("screensaver ends")
         vm.screensaverVisible = false
+        vm.screensaverSkips.cancel()
         idleHandler.removeCallbacks(releaseScreen)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (woken && pauseSaverReturnPkg != null) returnToPausedApp()
@@ -1093,9 +1121,10 @@ class MainActivity : ComponentActivity() {
         if (event.action == KeyEvent.ACTION_DOWN) keysDown += event.keyCode else keysDown -= event.keyCode
         // The key that wakes the screensaver only wakes it, silently.
         if (!vm.screensaverVisible && event.keyCode != swallowKeyUp) Sounds.onKey(event)
-        // Right steps to the next film or photo and keeps the screensaver up; every other key
-        // (left included) wakes it — left no longer starts a film over (owner, 2026-11-14).
-        if (vm.screensaverVisible && vm.screensaverSkips.onKey(event)) return true
+        // Right steps to the next film or photo and keeps the screensaver up; on the Emby saver
+        // Enter plays the film shown and a long Enter bans it. Every other key (left included)
+        // wakes it — left no longer starts a film over (owner, 2026-11-14).
+        if (vm.screensaverVisible && vm.screensaverSkips.onKey(event, this) != SaverKey.NONE) return true
         if (vm.screensaverVisible && loneLift) {
             DiagLog.i("key ${KeyEvent.keyCodeToString(event.keyCode)} lifted with no press; ending the screensaver")
             hideScreensaver(woken = true)
@@ -1218,6 +1247,7 @@ class MainActivity : ComponentActivity() {
         // Home coming back shows the picture the image host dealt in advance, wherever the
         // refresh starts from (an app, the screensaver, or Home again); it throttles itself.
         Wallpapers.refreshWebHost()
+        Wallpapers.refreshEmby()
         Wallpapers.noteDailyShown()
         Weather.refreshIfStale()
         Updates.checkIfStale()
@@ -1270,6 +1300,7 @@ class MainActivity : ComponentActivity() {
         vm.refreshSystem()
         // Same as startWork: Home is in front again, so the next dealt picture may be shown.
         Wallpapers.refreshWebHost()
+        Wallpapers.refreshEmby()
         Wallpapers.noteDailyShown()
         if (!resumedInProcess) {
             resumedInProcess = true

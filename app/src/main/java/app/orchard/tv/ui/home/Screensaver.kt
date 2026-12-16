@@ -1,8 +1,12 @@
 package app.orchard.tv.ui.home
 
+import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.widget.Toast
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.animation.AnimatedContent
@@ -15,6 +19,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -22,13 +28,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,23 +46,29 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import android.graphics.BitmapFactory
 import java.net.HttpURLConnection
 import java.net.URL
 import app.orchard.tv.MainActivity
+import app.orchard.tv.R
 import app.orchard.tv.system.SystemScreensaver
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.orchard.tv.ui.components.FilmSlot
 import app.orchard.tv.apps.AppEntry
@@ -62,6 +78,7 @@ import app.orchard.tv.ui.components.diagLayer
 import app.orchard.tv.ui.theme.LocalReducedMotion
 import app.orchard.tv.ui.theme.Motion
 import app.orchard.tv.ui.theme.Type
+import app.orchard.tv.ui.theme.Palette
 import app.orchard.tv.wallpaper.AerialStream
 import app.orchard.tv.wallpaper.Aerial
 import app.orchard.tv.wallpaper.AerialSet
@@ -70,6 +87,7 @@ import app.orchard.tv.settings.AerialSettings
 import app.orchard.tv.wallpaper.AerialFormats
 import app.orchard.tv.wallpaper.AerialQuality
 import app.orchard.tv.wallpaper.Aerials
+import app.orchard.tv.wallpaper.Emby
 import app.orchard.tv.wallpaper.Images
 import app.orchard.tv.wallpaper.ScreensaverMode
 import app.orchard.tv.wallpaper.WallpaperKind
@@ -131,6 +149,7 @@ fun Screensaver(visible: Boolean, apps: List<AppEntry>, now: LocalDateTime, skip
         var aerialFailed by remember { mutableStateOf(false) }
         var videosFailed by remember { mutableStateOf(false) }
         var hostFailed by remember { mutableStateOf(false) }
+        var embyFailed by remember { mutableStateOf(false) }
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             when (Wallpapers.screensaver) {
                 ScreensaverMode.Aerial -> if (aerialFailed) PhotoSaver(now, skips.steps) else AerialSaver(
@@ -149,6 +168,9 @@ fun Screensaver(visible: Boolean, apps: List<AppEntry>, now: LocalDateTime, skip
                 ScreensaverMode.Videos -> if (videosFailed) PhotoSaver(now, skips.steps) else VideoSaver(
                     now, skips.steps, onUnavailable = { videosFailed = true }, only = Wallpapers.screensaverVideo,
                 )
+                ScreensaverMode.Emby -> if (embyFailed || !Emby.configured()) PhotoSaver(now, skips.steps) else EmbySaver(
+                    now, skips, onUnavailable = { embyFailed = true },
+                )
             }
         }
     }
@@ -159,19 +181,115 @@ fun Screensaver(visible: Boolean, apps: List<AppEntry>, now: LocalDateTime, skip
  * steps (it used to start a film over); every other key — left included — is left to the host
  * (MainActivity on Home, AerialDream as the system screensaver), which wakes the TV. The owner
  * wants one key only, right for the next (2026-11-14).
+ *
+ * On the Emby screensaver Enter plays the film on screen and a long Enter bans it instead (the
+ * owner, 2026-12-15). The film's own Emby item and connection are kept beside the frame
+ * ([embyNow]), not read from the shared current item, so another deal cannot change what Enter
+ * plays or bans.
  */
 class ScreensaverSkips {
     private val flow = MutableSharedFlow<Int>(extraBufferCapacity = 8)
     val steps: SharedFlow<Int> get() = flow
 
-    /** True if the screensaver took [event], both its down and its up. The clocks have nothing to step through. */
-    fun onKey(event: KeyEvent): Boolean {
-        if (event.keyCode != KeyEvent.KEYCODE_DPAD_RIGHT) return false
-        if (Wallpapers.screensaver == ScreensaverMode.FlipClock) return false
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) flow.tryEmit(1)
-        return true
+    /** The Emby screensaver's film on screen right now; null while that saver is not up. */
+    @Volatile
+    var embyNow: SaverFilm? = null
+
+    private val handler = Handler(Looper.getMainLooper())
+    /** An Enter press the Emby saver took: still down, already became a ban, and where toast goes. */
+    private var confirmDown = false
+    private var confirmBanned = false
+    private var confirmContext: Context? = null
+
+    private val confirmHeld = Runnable {
+        val film = embyNow
+        val ctx = confirmContext
+        if (!confirmDown || film == null || ctx == null) return@Runnable
+        confirmBanned = true
+        ban(ctx, film)
+    }
+
+    /** [SaverKey.NONE]: not ours, the host wakes the TV or steps; [TAKEN]: consumed; [PLAYED]: a film was handed to its app. */
+    fun onKey(event: KeyEvent, context: Context): SaverKey {
+        if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            if (Wallpapers.screensaver == ScreensaverMode.FlipClock) return SaverKey.NONE
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) flow.tryEmit(1)
+            return SaverKey.TAKEN
+        }
+        // Enter plays or bans only on the Emby saver, and only while a film is really on screen
+        // (before the first one arrives, or on the photo fallback, it wakes the TV as before).
+        if (embyNow == null || !isConfirmKey(event.keyCode)) return SaverKey.NONE
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) {
+                confirmDown = true
+                confirmBanned = false
+                confirmContext = context.applicationContext
+                handler.postDelayed(confirmHeld, BAN_HOLD_MS)
+            }
+            KeyEvent.ACTION_UP -> {
+                if (!confirmDown) return SaverKey.NONE
+                handler.removeCallbacks(confirmHeld)
+                confirmDown = false
+                if (confirmBanned) {
+                    confirmBanned = false
+                    return SaverKey.TAKEN
+                }
+                val film = embyNow ?: return SaverKey.TAKEN
+                return if (play(context, film)) SaverKey.PLAYED else SaverKey.TAKEN
+            }
+            else -> {
+                if (!confirmDown) return SaverKey.NONE
+                cancel()
+            }
+        }
+        return SaverKey.TAKEN
+    }
+
+    /** Forgets an Enter press under way: the screensaver ended before the key was lifted. */
+    fun cancel() {
+        handler.removeCallbacks(confirmHeld)
+        confirmDown = false
+        confirmBanned = false
+        confirmContext = null
+    }
+
+    private fun play(context: Context, film: SaverFilm): Boolean {
+        val ok = Emby.play(context, film.id, film.conn)
+        if (!ok) {
+            DiagLog.i("emby saver: no player for ${film.id}")
+            Toast.makeText(context, R.string.emby_play_unavailable, Toast.LENGTH_SHORT).show()
+        }
+        return ok
+    }
+
+    private fun ban(context: Context, film: SaverFilm) {
+        val ok = Emby.addBan(film.name, film.id, "")
+        if (ok) {
+            Wallpapers.embyChanged(clearPicture = true)
+            Toast.makeText(context, R.string.emby_banned, Toast.LENGTH_SHORT).show()
+            DiagLog.i("emby saver: banned ${film.id}")
+            // Move to the next film at once rather than leaving the banned one up for its turn.
+            flow.tryEmit(1)
+        } else {
+            Toast.makeText(context, R.string.emby_ban_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    companion object {
+        private const val BAN_HOLD_MS = 700L
+        private fun isConfirmKey(code: Int): Boolean = when (code) {
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_SELECT -> true
+            else -> false
+        }
     }
 }
+
+/** What a screensaver key did. */
+enum class SaverKey { NONE, TAKEN, PLAYED }
+
+/** The film the Emby screensaver shows now: what Enter plays or a long Enter bans. */
+class SaverFilm(val id: String, val conn: String, val name: String)
 
 /** What of Home's wallpaper carries on as the screensaver. */
 sealed interface SaverCarry {
@@ -339,12 +457,16 @@ internal fun Labels(
     showTime: Boolean = true,
     /** A shade under the labels: over photos. The aerial films are left as they are, as on Home. */
     shade: Boolean = true,
+    /** Overrides Personalize's clock side for one caller; null follows the setting. Emby's saver pins it right. */
+    clockRight: Boolean? = null,
+    /** Whether a bottom-left caption is actually up, for the shade: the place name, or the Emby film details. */
+    captionShown: Boolean = caption != null && AerialSettings.screensaverCaption,
 ) {
     // Fades in where Home's own clock has moved to, as the photos cover it.
     val time by animateFloatAsState(if (showTime) 1f else 0f, tween(2000), label = "time")
     Box(Modifier.fillMaxSize()) {
         // Both words turned off in Personalize: nothing to read, so no shade either.
-        if (shade && (AerialSettings.screensaverClock || AerialSettings.screensaverCaption)) Canvas(Modifier.fillMaxSize().diagLayer("shade")) {
+        if (shade && (AerialSettings.screensaverClock || captionShown)) Canvas(Modifier.fillMaxSize().diagLayer("shade")) {
             val shade = labelShadeImage
             // Just enough shade under the text to read it over bright sky or snow. Only its two
             // bands: the clear middle would cost the GPU as much to fill (Lite's SaverView.Shade).
@@ -364,7 +486,7 @@ internal fun Labels(
             timeText(now),
             style = SaverClockStyle,
             modifier = Modifier
-                .align(if (AerialSettings.clockRight) Alignment.TopEnd else Alignment.TopStart)
+                .align(if (clockRight ?: AerialSettings.clockRight) Alignment.TopEnd else Alignment.TopStart)
                 .padding(top = SaverClockTop, start = SaverClockSide, end = SaverClockSide)
                 .graphicsLayer {
                     alpha = time
@@ -425,6 +547,12 @@ internal val SaverClockSide = 56.dp
  * the process once a film fails over HTTPS.
  */
 private var aerialsOverHttp by mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.N)
+
+/** Whether [error] comes from TLS: a handshake or a certificate the TV would not accept. */
+internal fun tlsFailure(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }.take(8).any {
+        it is javax.net.ssl.SSLException || it is java.security.cert.CertificateException
+    }
 
 /**
  * The quality a decoder gave up on, for the rest of the process: the screensaver then starts one
@@ -562,9 +690,19 @@ private fun AerialSaver(
                 }
                 // Apple's video host chains to Apple Root CA, which Android does not ship. From 7.0 on
                 // network_security_config trusts it for this host; 5.0 and 6.0 ignore that file and
-                // start on HTTP. The same files are served over plain HTTP; try that before giving up.
-                if (!aerialsOverHttp) {
+                // start on HTTP. Only a TLS failure there justifies trying plain HTTP: any other
+                // error once switched the process to HTTP for good, and Apple answers HTTP with a
+                // 302 to HTTPS the player does not follow, leaving the screensaver on a still
+                // (upstream #2003). A bad HTTP status sends it back to HTTPS — only on 7.0+, where
+                // HTTPS can actually work; older versions stay on HTTP as before.
+                if (!aerialsOverHttp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && tlsFailure(error)) {
                     aerialsOverHttp = true
+                    DiagLog.i("aerials over HTTP after ${error.errorCodeName}")
+                    load(player.currentMediaItemIndex)
+                } else if (aerialsOverHttp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
+                    aerialsOverHttp = false
+                    DiagLog.i("aerials back over HTTPS after ${error.errorCodeName}")
                     load(player.currentMediaItemIndex)
                 } else {
                     failures++
@@ -722,6 +860,170 @@ private fun fetchHostPicture(url: String): ImageBitmap? = runCatching {
         c.disconnect()
     }
 }.getOrNull()
+
+/** How long one film from the media library stays up before the next is dealt (the owner, 2026-12-14). */
+private const val EMBY_SLIDE_MS = 30_000L
+
+/** One dealt film's picture and its details, kept together so the caption never lags the picture. */
+private data class EmbyFrame(
+    val image: ImageBitmap, val info: Emby.FilmInfo?, val logo: ImageBitmap?,
+    /** The film's own Emby item and connection: Enter plays this film, a long Enter bans it. */
+    val id: String, val conn: String, val name: String,
+)
+
+/**
+ * The Emby media library as a screensaver: a film every thirty seconds, then the next. Each turn
+ * deals a film, downloads it off the drawing path and reads its details beside it; the picture
+ * pushes the old one off to the left (the owner, 2026-12-14). Right on the remote asks for the next
+ * film at once. The name and details sit under the clock, and both words can be switched off in
+ * Personalize. A library that cannot be reached falls back to the photos, as the other online
+ * screensavers do.
+ */
+@Composable
+private fun EmbySaver(now: LocalDateTime, skips: ScreensaverSkips, onUnavailable: () -> Unit) {
+    val steps = skips.steps
+    var frame by remember { mutableStateOf<EmbyFrame?>(null) }
+    var round by remember { mutableIntStateOf(0) }
+    var failures by remember { mutableIntStateOf(0) }
+    // Keep the last few films out of the draw so a skip does not show the one just left. Emby's
+    // own pool already avoids the film currently dealt, this adds a short memory on top.
+    val recent = remember { ArrayDeque<String>() }
+
+    LaunchedEffect(round) {
+        val next = withContext(Dispatchers.IO) {
+            val pool = Emby.drawPicks(12)
+            val cur = Emby.currentItem()
+            val pick = pool.firstOrNull { it.id != cur && it.id !in recent }
+                ?: pool.firstOrNull { it.id != cur }
+                ?: pool.firstOrNull()
+                ?: return@withContext null
+            if (!Emby.stage(pick)) return@withContext null
+            val bmp = Emby.picture(Wallpapers.screenW, Wallpapers.screenH)
+                ?: return@withContext null
+            val logo = if (Emby.nameMode() == "logo") Emby.logo(640, 320)?.asImageBitmap() else null
+            val info = Emby.info()
+            EmbyFrame(
+                bmp.asImageBitmap(), info, logo,
+                pick.id, pick.conn, info?.name?.takeIf { it.isNotBlank() } ?: pick.name,
+            )
+        }
+        if (next != null) {
+            val id = Emby.currentItem()
+            if (id.isNotBlank()) {
+                recent.addLast(id)
+                while (recent.size > 6) recent.removeFirst()
+            }
+            frame = next
+            failures = 0
+        } else {
+            failures++
+            DiagLog.i("emby screensaver: no film ($failures)")
+            if (failures >= 3) onUnavailable()
+        }
+        delay(EMBY_SLIDE_MS)
+        round++
+    }
+    LaunchedEffect(steps) { steps.collect { round++ } }
+
+    AnimatedContent(
+        targetState = frame,
+        transitionSpec = {
+            (
+                slideInHorizontally(
+                    initialOffsetX = { width -> width },
+                    animationSpec = tween(900, easing = Motion.EaseOut),
+                ) togetherWith slideOutHorizontally(
+                    targetOffsetX = { width -> -width },
+                    animationSpec = tween(900, easing = Motion.EaseOut),
+                )
+            ).using(null)
+        },
+        modifier = Modifier.fillMaxSize(),
+        label = "emby-saver",
+    ) { current ->
+        if (current != null) Canvas(Modifier.fillMaxSize()) {
+            drawImage(
+                current.image,
+                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                filterQuality = FilterQuality.Medium,
+            )
+        }
+    }
+    // The clock is pinned top-right for this screensaver (the owner, 2026-12-14); the film's name
+    // and details are drawn together low left below. Labels lays the shade under the text bands.
+    Labels(null, now, clockRight = true, captionShown = AerialSettings.screensaverEmbyInfo)
+    val shown = frame
+    if (AerialSettings.screensaverEmbyInfo && shown?.info != null) EmbySaverDetails(shown.info, shown.logo)
+    // Enter plays the film on screen and a long Enter bans it; the host reads the target here.
+    val onScreen = shown?.let { SaverFilm(it.id, it.conn, it.name) }
+    SideEffect { skips.embyNow = onScreen }
+    DisposableEffect(Unit) { onDispose { skips.embyNow = null } }
+}
+
+/**
+ * The current film's name and details, low left over the picture — the screensaver's reading block.
+ * Its own "film details" switch (AerialSettings.screensaverEmbyInfo) turns it on or off; the
+ * "place" switch is for the aerial/photo screensavers' location line and does not touch it.
+ */
+@Composable
+private fun EmbySaverDetails(info: Emby.FilmInfo, logo: ImageBitmap?) {
+    // Same logo/title, tags, chips and justified synopsis as the Emby wallpaper's ShelfEmbySpot /
+    // ShelfFilmInfo so the screensaver reads as the same film card, just low left and without the
+    // interactive buttons.
+    // The synopsis line height is the unit for the block's drop: the whole card sits two of these
+    // lines lower than the wallpaper's, and the last synopsis line ellipsises at 80% (the owner,
+    // 2026-12-14).
+    val synopsisLineHeight = 14.sp
+    val synopsisStyle = Type.Caption.copy(color = Palette.Label, lineHeight = synopsisLineHeight)
+    val drop = with(LocalDensity.current) { (synopsisLineHeight * 2).toDp() }
+    val tags = buildList {
+        if (info.rating.isNotBlank()) add("★ ${info.rating}")
+        if (info.year.isNotBlank()) add(info.year)
+        addAll(countryChips(info.country))
+        if (info.minutes > 0) add(runtimeLabel(info.minutes))
+        addAll(genreChips(info.genres))
+    }
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 56.dp, bottom = 44.dp)
+                .offset(y = drop)
+                .widthIn(max = 760.dp),
+        ) {
+            if (logo != null) {
+                // The wallpaper's logo slot, shrunk 30% for the screensaver: at most 224 wide,
+                // 84 tall, keeping the artwork's own aspect ratio.
+                val logoWidth = 320.dp * 0.7f
+                val logoHeight = minOf(120.dp * 0.7f, logoWidth * logo.height.toFloat() / logo.width)
+                ShelfLogo(
+                    logo,
+                    Modifier.padding(bottom = 8.dp).width(logoWidth).height(logoHeight),
+                )
+            } else if (info.name.isNotBlank()) BasicText(
+                info.name,
+                style = Type.Title.copy(
+                    color = Palette.Label,
+                    fontSize = 40.sp,
+                    fontWeight = FontWeight.W900,
+                    shadow = Shadow(Color.Black.copy(alpha = 0.5f), Offset(0f, 2f), blurRadius = 12f),
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Clip,
+            )
+            if (tags.isNotEmpty()) TagChips(tags, false, Modifier.padding(top = 6.dp))
+            if (info.overview.isNotBlank()) Box(Modifier.heightIn(max = 90.dp)) {
+                OverviewText(
+                    info.overview,
+                    synopsisStyle,
+                    maxLines = 2,
+                    alignEnd = false,
+                    lastLineFraction = 0.8f,
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun PhotoSaver(

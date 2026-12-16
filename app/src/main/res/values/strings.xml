@@ -105,6 +105,7 @@
     <string name="wp_photo_note">Your photo. Scan the code on the right to send more from your phone.</string>
     <string name="wp_auto_note">Light taken from the selected app\'s artwork.</string>
     <string name="wp_webhost_note">A new picture is fetched from your image host each time Home refreshes. Set the host address on the web page.</string>
+    <string name="wp_emby_note">A new film backdrop is fetched from your Emby library each time Home refreshes. Add servers and accounts on the web page.</string>
     <string name="wp_screensaver">Screensaver</string>
     <string name="ss_follow_hint">Not chosen yet, so it follows the wallpaper: aerial films with the aerial wallpaper, photos with a picture, starting from that picture. Choose one to keep it.</string>
     <string name="ss_aerial">Aerial</string>
@@ -112,6 +113,8 @@
     <string name="ss_flipclock">Flip Clock</string>
     <string name="ss_flipclock_hint">Flip cards for the hour, minute and second, in the 24-hour clock</string>
     <string name="ss_webhost">Host</string>
+    <string name="ss_emby">Emby</string>
+    <string name="ss_emby_hint">A new film from Emby every 30 seconds; right skips to the next film, Enter plays it and holding Enter bans it.</string>
     <string name="wh_pick">Image host</string>
     <string name="wh_all_agg">All aggregated</string>
     <string name="wh_host_name">Image host %1$s</string>
@@ -309,9 +312,11 @@
     <string name="st_play_always">Always</string>
     <string name="st_play_hint">When still: after 10 seconds on the top row (either row in two rows); a key stops it. Always: keys do not stop it, and it is shaded a little; it stops when you go further down to the apps.</string>
     <string name="ss_show_time">Time</string>
-    <string name="ss_show_time_hint">The time over the aerial, photo, video and image-host screensavers. The time (and the place name on aerial and photos) move a little now and then, so nothing stays on the same pixels.</string>
+    <string name="ss_show_time_hint">The time over the aerial, photo, video, image-host and Emby screensavers. The time (and the place name on aerial and photos) move a little now and then, so nothing stays on the same pixels.</string>
     <string name="ss_show_caption">Place</string>
     <string name="ss_show_caption_hint">The place name bottom left on the aerial screensaver, and the picture\'s title on the photo screensaver.</string>
+    <string name="ss_emby_info">Film details</string>
+    <string name="ss_emby_info_hint">The film\'s name, tags and synopsis at the lower left of the Emby screensaver.</string>
 
     <!-- Kids and Elders mode (settings/Restricted) -->
     <string name="kids_title">Kids and Elders</string>
@@ -369,4 +374,44 @@
     <string name="kids_warn_break">A break in %d min</string>
     <string name="st_wake_anim">Wake Animation</string>
     <string name="st_wake_anim_hint">Five seconds of spinner over Home when the TV wakes from standby. Cold starts and restarts keep the firmware’s own boot animation.</string>
+    <string name="wp_emby_carousel">Background Pictures</string>
+    <string name="wp_emby_carousel_hint">Which picture of the film to use as the wallpaper.</string>
+    <string name="wp_emby_art">Artwork</string>
+    <string name="wp_emby_thumb">Thumbnails</string>
+    <string name="wp_emby_name">Film Name</string>
+    <string name="wp_emby_name_hint">Replace the Home date, time and weather with the current film’s logo or title.</string>
+    <string name="wp_emby_name_logo">Logo</string>
+    <string name="wp_emby_name_text">Text</string>
+    <string name="wp_emby_show_info">Film Info</string>
+    <string name="wp_emby_show_info_hint">Show rating, year, country, runtime, genre and a three-line synopsis under the logo.</string>
+    <string name="wp_emby_show_status_time">Status Bar Time</string>
+    <string name="wp_emby_show_status_time_hint">Show HH:MM to the left of the WiFi icon at the top right.</string>
+    <string name="wp_emby_player">Film Player</string>
+    <string name="wp_emby_player_hint">Open Emby Deep Link or Stream and pick a compatible app; films then play in the app you chose.</string>
+    <string name="wp_emby_player_emby">Emby Deep Link</string>
+    <string name="wp_emby_player_stream">Stream</string>
+    <string name="wp_emby_player_emby_pick">Emby App</string>
+    <string name="wp_emby_player_emby_hint">Only installed apps that support Emby links are listed; Auto tries each in turn and lets you choose.</string>
+    <string name="wp_emby_player_stream_pick">Video Player</string>
+    <string name="wp_emby_player_stream_hint">Only players known to play an Emby stream (VLC, Kodi, MX Player and the like) are listed.</string>
+    <string name="wp_emby_player_auto">Auto</string>
+    <string name="wp_emby_player_auto_hint">Try each Emby app in turn, then let you choose</string>
+    <string name="wp_emby_player_none">No installed app supports Emby links</string>
+    <string name="wp_emby_player_stream_none">No installed player handles an Emby stream</string>
+    <string name="wp_emby_poster">Full-Screen Background</string>
+    <string name="wp_emby_poster_hint">Fill the screen with the picture. Off shrinks it into the top-right corner and fills the rest with its own blur.</string>
+    <string name="wp_emby_dim">Dim Top Left</string>
+    <string name="wp_emby_dim_hint">Darken diagonally from the top-left corner of the screen with no visible edge.</string>
+    <string name="wp_emby_dynamic">Auto-Play Trailers</string>
+    <string name="wp_emby_dynamic_hint">After 20 seconds without input on the wallpaper, play the current film’s trailer, silent. With no trailer the still picture stays.</string>
+    <string name="emby_play">Play</string>
+    <string name="emby_play_unavailable">Emby player not found</string>
+    <string name="emby_banned">Added to blacklist</string>
+    <string name="emby_ban_failed">Could not ban this film</string>
+    <string name="wp_emby_rating">Rating</string>
+    <string name="wp_emby_year">Year</string>
+    <string name="wp_emby_country">Country</string>
+    <string name="wp_emby_runtime">Runtime</string>
+    <string name="wp_emby_genre">Genre</string>
+    <string name="wp_emby_minutes">min</string>
 </resources>

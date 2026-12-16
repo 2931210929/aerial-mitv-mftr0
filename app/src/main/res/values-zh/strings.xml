@@ -104,6 +104,7 @@
     <string name="wp_photo_note">你的照片。用手机扫右边的二维码可以继续添加。</string>
     <string name="wp_auto_note">取所选 App 图片里的颜色做背景。</string>
     <string name="wp_webhost_note">每次触发桌面刷新时，从图床获取新图作为壁纸，图床地址可在网页端设置。</string>
+    <string name="wp_emby_note">每次触发桌面刷新时，从当前 Emby 媒体库随机取一张影片剧照作为壁纸，服务器和账号可在网页端添加。</string>
     <string name="wp_screensaver">屏幕保护程序</string>
     <string name="ss_follow_hint">还没选过，跟随壁纸：航拍壁纸配航拍，其他壁纸配照片，并从这张壁纸开始。选一个就固定下来。</string>
     <string name="ss_aerial">航拍</string>
@@ -111,6 +112,8 @@
     <string name="ss_flipclock">翻页时钟</string>
     <string name="ss_flipclock_hint">翻页卡片显示 24 小时制的时、分、秒</string>
     <string name="ss_webhost">图床</string>
+    <string name="ss_emby">Emby</string>
+    <string name="ss_emby_hint">每 30 秒从 Emby 换一部影片；按右键换下一部，按确认键播放，长按确认键加入黑名单。</string>
     <string name="wh_pick">图床</string>
     <string name="wh_all_agg">全部聚合</string>
     <string name="wh_host_name">图床%1$s</string>
@@ -308,9 +311,11 @@
     <string name="st_play_always">一直</string>
     <string name="st_play_hint">静止时：在第一排（双排时前两排）停 10 秒后播放，按键停下。一直：按键不停，背景压暗一点；再往下进入其余 App 时停下。</string>
     <string name="ss_show_time">时间</string>
-    <string name="ss_show_time_hint">航拍、照片、视频和图床屏保上的时间。时间（航拍和照片还有地名）会不时挪一点位置，避免烧屏。</string>
+    <string name="ss_show_time_hint">航拍、照片、视频、图床和 Emby 屏保上的时间。时间（航拍和照片还有地名）会不时挪一点位置，避免烧屏。</string>
     <string name="ss_show_caption">地点</string>
     <string name="ss_show_caption_hint">航拍屏保左下角的地名，照片屏保上的图片标题。</string>
+    <string name="ss_emby_info">影片信息</string>
+    <string name="ss_emby_info_hint">Emby 屏保左下角的片名、标签和简介。</string>
 
     <!-- Kids and Elders mode (settings/Restricted) -->
     <string name="kids_title">儿童与长辈模式</string>
@@ -368,4 +373,44 @@
     <string name="kids_warn_break">%d 分钟后休息一下</string>
     <string name="st_wake_anim">唤醒动画</string>
     <string name="st_wake_anim_hint">从待机唤醒时播放的 5 秒过场。冷启动和重启仍使用系统自带的开机动画。</string>
+    <string name="wp_emby_carousel">背景图片</string>
+    <string name="wp_emby_carousel_hint">选择影片的哪类图片作为壁纸。</string>
+    <string name="wp_emby_art">艺术图</string>
+    <string name="wp_emby_thumb">缩略图</string>
+    <string name="wp_emby_name">影片名称</string>
+    <string name="wp_emby_name_hint">用当前影片的 LOGO 或片名文字代替首页的日期、时间和天气。</string>
+    <string name="wp_emby_name_logo">LOGO</string>
+    <string name="wp_emby_name_text">文字</string>
+    <string name="wp_emby_show_info">影片信息</string>
+    <string name="wp_emby_show_info_hint">打开后在 LOGO 下方显示评分、年代、国家、时长、类型和三行简介。</string>
+    <string name="wp_emby_show_status_time">状态栏时间</string>
+    <string name="wp_emby_show_status_time_hint">打开后在右上角 WiFi 图标左边显示时:分。</string>
+    <string name="wp_emby_player">影片播放器</string>
+    <string name="wp_emby_player_hint">点击 Emby 深链或视频流，从符合条件的应用里选一个；播放影片时直接使用所选应用。</string>
+    <string name="wp_emby_player_emby">Emby 深链</string>
+    <string name="wp_emby_player_stream">视频流</string>
+    <string name="wp_emby_player_emby_pick">Emby 应用</string>
+    <string name="wp_emby_player_emby_hint">只列出支持 Emby 深链的已安装应用；自动会依次尝试并让你选择。</string>
+    <string name="wp_emby_player_stream_pick">视频播放器</string>
+    <string name="wp_emby_player_stream_hint">只列出确认能播放 Emby 视频流的播放器，如 VLC、Kodi、MX Player。</string>
+    <string name="wp_emby_player_auto">自动</string>
+    <string name="wp_emby_player_auto_hint">依次尝试可用的 Emby 应用，最后交给你选择</string>
+    <string name="wp_emby_player_none">未找到支持 Emby 深链的应用</string>
+    <string name="wp_emby_player_stream_none">未找到能播放 Emby 视频流的播放器</string>
+    <string name="wp_emby_poster">全屏背景图</string>
+    <string name="wp_emby_poster_hint">打开后图片铺满整屏；关闭则把图片缩到右上角，其余区域用图片自身的模糊铺满。</string>
+    <string name="wp_emby_dim">左上角背景变暗</string>
+    <string name="wp_emby_dim_hint">打开后从屏幕左上角斜向下渐暗，没有明显边界。</string>
+    <string name="wp_emby_dynamic">自动播放预告片</string>
+    <string name="wp_emby_dynamic_hint">打开后壁纸页面 20 秒没有操作就静音播放当前影片的预告片；没有预告片则保持壁纸静止。</string>
+    <string name="emby_play">播放</string>
+    <string name="emby_play_unavailable">未找到 Emby 播放器</string>
+    <string name="emby_banned">已加入黑名单</string>
+    <string name="emby_ban_failed">加入失败</string>
+    <string name="wp_emby_rating">评分</string>
+    <string name="wp_emby_year">年代</string>
+    <string name="wp_emby_country">国家</string>
+    <string name="wp_emby_runtime">时长</string>
+    <string name="wp_emby_genre">类型</string>
+    <string name="wp_emby_minutes">分钟</string>
 </resources>

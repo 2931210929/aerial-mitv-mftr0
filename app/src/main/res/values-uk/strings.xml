@@ -104,6 +104,8 @@
     <string name="ss_flipclock">Фліп-годинник</string>
     <string name="ss_flipclock_hint">Перегортаються картки годин, хвилин і секунд, 24-годинний формат</string>
     <string name="ss_webhost">Хостинг</string>
+    <string name="ss_emby">Бібліотека Emby</string>
+    <string name="ss_emby_hint">Новий фільм із бібліотеки Emby кожні 30 секунд, з назвою та описом зліва внизу; вправо — наступний фільм.</string>
     <string name="wh_pick">Хост зображень</string>
     <string name="wh_all_agg">Усі разом</string>
     <string name="wh_host_name">Хост %1$s</string>

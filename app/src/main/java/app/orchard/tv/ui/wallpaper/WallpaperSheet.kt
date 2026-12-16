@@ -104,6 +104,7 @@ import app.orchard.tv.ui.theme.Motion
 import app.orchard.tv.ui.theme.Palette
 import app.orchard.tv.ui.theme.Type
 import app.orchard.tv.wallpaper.PhoneServer
+import app.orchard.tv.wallpaper.Emby
 import app.orchard.tv.wallpaper.AerialFormats
 import app.orchard.tv.wallpaper.AerialQuality
 import app.orchard.tv.wallpaper.AerialStream
@@ -168,9 +169,13 @@ fun WallpaperSheet(
     val tileChoices = perAppChoices()
     // The screensaver video picker ("All, in turn" or one film on a loop), over the sheet.
     var saverPicking by remember { mutableStateOf(false) }
+    // The player list opened from the Film Player row: emby or stream; null when closed.
+    var playerPicking by remember { mutableStateOf<String?>(null) }
     // A host pick is a preference, not a Compose state: bump this when a row is chosen so the
     // wallpaper and screensaver lists redraw with the new tick.
     var hostRev by remember { mutableStateOf(0) }
+    // The Emby carousel type lives in preferences too; bump to redraw its tick on the TV sheet.
+    var embyRev by remember { mutableStateOf(0) }
     // The host being renamed or retargeted, over the sheet; null when closed.
     // Home Guard and ADB kept on, as Android has them now: read again each time the sheet opens,
     // since both can be changed elsewhere (the system's accessibility page, ADB itself).
@@ -243,6 +248,14 @@ fun WallpaperSheet(
                 if (Wallpapers.selectedId == Wallpapers.WEBHOST)
                     WebHostGroup(
                         wallpaper = true, rev = hostRev, onPicked = { hostRev++ },
+                    )
+                // The Emby wallpaper gets its carousel type here on the TV, like the image host's
+                // list: artwork (backdrop) or thumbnails, set from the sheet before Home returns.
+                if (Wallpapers.selectedId == Wallpapers.EMBY)
+                    EmbyCarouselGroup(
+                        rev = embyRev,
+                        onPicked = { embyRev++ },
+                        onPlayer = { playerPicking = it },
                     )
                 // "Each App": one row for each tile of the first row, by its place. Home's
                 // background swaps as the focus moves along that row; a tile keeps its picture when
@@ -443,7 +456,7 @@ fun WallpaperSheet(
                     }
                     // The clock screensaver is its clock, and the others show none. Image-host
                     // pictures and the local videos use the same Labels clock as aerial and photos.
-                    if (Wallpapers.screensaver == ScreensaverMode.Aerial || Wallpapers.screensaver == ScreensaverMode.Photos || Wallpapers.screensaver == ScreensaverMode.Webhost || Wallpapers.screensaver == ScreensaverMode.Videos) Choices(
+                    if (Wallpapers.screensaver == ScreensaverMode.Aerial || Wallpapers.screensaver == ScreensaverMode.Photos || Wallpapers.screensaver == ScreensaverMode.Webhost || Wallpapers.screensaver == ScreensaverMode.Videos || Wallpapers.screensaver == ScreensaverMode.Emby) Choices(
                         R.string.ss_show_time, stringResource(R.string.ss_show_time_hint), note,
                         listOf(true to R.string.st_on, false to R.string.st_off),
                         AerialSettings.screensaverClock, AerialSettings::chooseScreensaverClock,
@@ -453,6 +466,12 @@ fun WallpaperSheet(
                         R.string.ss_show_caption, stringResource(R.string.ss_show_caption_hint), note,
                         listOf(true to R.string.st_on, false to R.string.st_off),
                         AerialSettings.screensaverCaption, AerialSettings::chooseScreensaverCaption,
+                    )
+                    // The Emby saver's own switch, apart from the place-name one (owner, 2026-12-15).
+                    if (Wallpapers.screensaver == ScreensaverMode.Emby) Choices(
+                        R.string.ss_emby_info, stringResource(R.string.ss_emby_info_hint), note,
+                        listOf(true to R.string.st_on, false to R.string.st_off),
+                        AerialSettings.screensaverEmbyInfo, AerialSettings::chooseScreensaverEmbyInfo,
                     )
                     // The firmware's screensaver starts on the firmware's timer: Aerial's delay
                     // did nothing there, and Xiaomi's 1 minute came before the 5 chosen (issue #675).
@@ -607,6 +626,11 @@ fun WallpaperSheet(
 
     // Over the sheet: which of the videos the screensaver plays — all of them in turn, or one.
     if (saverPicking) SaverVideoPicker(onDismiss = { saverPicking = false })
+    if (playerPicking != null) PlayerPicker(
+        mode = playerPicking!!,
+        onDismiss = { playerPicking = null },
+        onPicked = { embyRev++ },
+    )
 }
 
 /**
@@ -636,6 +660,8 @@ private fun WallpaperRows(takeFocus: Boolean) {
             items.firstOrNull { it.id == Wallpapers.PER_APP }?.let { add(it) }
             // The image host's picture before the owner's own (the owner, 2026-11-04).
             addAll(items.filter { it.kind == WallpaperKind.Webhost })
+            // The Emby library, set up from the phone page, sits beside it.
+            addAll(items.filter { it.kind == WallpaperKind.Emby })
             // The owner's photos before their videos (the owner, 2026-11-04). With two or more
             // photos, one card takes turns through all of them, one a day (#27).
             val photos = items.filter { it.kind == WallpaperKind.Photo }
@@ -672,7 +698,7 @@ private fun WallpaperRows(takeFocus: Boolean) {
     ) {
         items(list, key = { it.id }) { wp ->
             val hint = wallpaperNote(wp)
-            WallpaperCard(wp, if (wp === list.first()) first else null, onFocused = { note = hint })
+            WallpaperCard(wp, if (wp === list.first()) first else null, onFocused = { note = hint }, holdUp = true)
         }
     }
     Box(Modifier.height(42.dp).padding(start = 4.dp, top = 8.dp)) {
@@ -692,6 +718,7 @@ private fun wallpaperNote(wp: Wallpaper): String? = when {
     wp.kind == WallpaperKind.Photo -> stringResource(R.string.wp_photo_note)
     wp.kind == WallpaperKind.Auto -> stringResource(R.string.wp_auto_note)
     wp.kind == WallpaperKind.Webhost -> stringResource(R.string.wp_webhost_note)
+    wp.kind == WallpaperKind.Emby -> stringResource(R.string.wp_emby_note)
     wp.id == Wallpapers.PER_APP -> stringResource(R.string.wp_per_app_hint)
     wp.kind == WallpaperKind.Daily -> wp.caption
     else -> null
@@ -705,6 +732,7 @@ private fun WallpaperCard(
     focusRequester: FocusRequester?,
     onFocused: () -> Unit,
     selected: Boolean = Wallpapers.selectedId == wp.id,
+    holdUp: Boolean = false,
     onClick: () -> Unit = { Wallpapers.select(wp.id) },
 ) {
     // A moving wallpaper's card is made again when the frame it stopped on changes, also while the
@@ -721,7 +749,7 @@ private fun WallpaperCard(
             Wallpapers.thumbnail(wp.id)?.let { smoothCut(it, cardW, cardH, corner).asImageBitmap() }
         }
     }
-    Pressable(onClick = onClick, focusRequester = focusRequester, focusedScale = 1.08f) { state ->
+    Pressable(onClick = onClick, focusRequester = focusRequester, focusedScale = 1.08f, onKey = { e -> holdTop(e, holdUp) }) { state ->
         LaunchedEffect(state.focused) { if (state.focused) onFocused() }
         Column(Modifier.width(168.dp)) {
             Box(
@@ -854,6 +882,203 @@ private fun WebHostChips(
                 ) { toggle(h.url) }
             }
             Spacer(Modifier.width(8.dp))
+        }
+    }
+}
+
+/**
+ * The Emby wallpaper's settings, in the order the owner asked for (2026-12-12): picture, name,
+ * info, status time, player, background composition, corner dim, trailers. Kept in preferences,
+ * so [rev] is bumped after a pick to redraw the tick — as with the hosts above.
+ */
+@Composable
+private fun EmbyCarouselGroup(rev: Int, onPicked: () -> Unit, onPlayer: (String) -> Unit) {
+    val hint = stringResource(R.string.wp_emby_carousel_hint)
+    Group(hint) { note ->
+        val current = remember(rev) { Emby.imageKind() }
+        val nameMode = remember(rev) { Emby.nameMode() }
+        val showInfo = remember(rev) { Emby.showInfo() }
+        val showStatusBarTime = remember(rev) { Emby.showStatusBarTime() }
+        val mode = remember(rev) { Emby.player() }
+        val full = remember(rev) { Emby.fullBackground() }
+        val dim = remember(rev) { Emby.showDim() }
+        val trailer = remember(rev) { Emby.autoTrailer() }
+        Choices(
+            R.string.wp_emby_carousel, hint, note,
+            listOf("fanart" to R.string.wp_emby_art, "thumb" to R.string.wp_emby_thumb),
+            current,
+            { kind ->
+                if (Emby.setImageKind(kind)) {
+                    Wallpapers.embyChanged(clearPicture = true)
+                    onPicked()
+                }
+            },
+            first = true,
+        )
+        Choices(
+            R.string.wp_emby_name, stringResource(R.string.wp_emby_name_hint), note,
+            listOf(
+                "logo" to R.string.wp_emby_name_logo,
+                "text" to R.string.wp_emby_name_text,
+                "off" to R.string.st_off,
+            ),
+            nameMode,
+            { value ->
+                Emby.setNameMode(value)
+                Wallpapers.embyChanged(clearPicture = true)
+                onPicked()
+            },
+        )
+        Choices(
+            R.string.wp_emby_show_info, stringResource(R.string.wp_emby_show_info_hint), note,
+            listOf(true to R.string.st_on, false to R.string.st_off),
+            showInfo,
+            { on ->
+                Emby.setShowInfo(on)
+                Wallpapers.embyChanged(clearPicture = true)
+                onPicked()
+            },
+        )
+        Choices(
+            R.string.wp_emby_show_status_time, stringResource(R.string.wp_emby_show_status_time_hint), note,
+            listOf(true to R.string.st_on, false to R.string.st_off),
+            showStatusBarTime,
+            { on ->
+                Emby.setShowStatusBarTime(on)
+                onPicked()
+            },
+        )
+        // The two chips open a picker over the sheet: choosing a player also closes it.
+        Choices(
+            R.string.wp_emby_player, stringResource(R.string.wp_emby_player_hint), note,
+            listOf(
+                "emby" to R.string.wp_emby_player_emby,
+                "stream" to R.string.wp_emby_player_stream,
+            ),
+            mode,
+            { value -> onPlayer(value) },
+        )
+        Choices(
+            R.string.wp_emby_poster, stringResource(R.string.wp_emby_poster_hint), note,
+            listOf(true to R.string.st_on, false to R.string.st_off),
+            full,
+            { on ->
+                Emby.setFullBackground(on)
+                Wallpapers.embyChanged()
+                onPicked()
+            },
+        )
+        Choices(
+            R.string.wp_emby_dim, stringResource(R.string.wp_emby_dim_hint), note,
+            listOf(true to R.string.st_on, false to R.string.st_off),
+            dim,
+            { on ->
+                Emby.setShowDim(on)
+                onPicked()
+            },
+        )
+        Choices(
+            R.string.wp_emby_dynamic, stringResource(R.string.wp_emby_dynamic_hint), note,
+            listOf(true to R.string.st_on, false to R.string.st_off),
+            trailer,
+            { on ->
+                Emby.setAutoTrailer(on)
+                onPicked()
+            },
+        )
+    }
+}
+
+/**
+ * The list of players that can take a film in [mode], over the sheet. Auto comes first for Emby
+ * links: it forces no package and lets every Emby app have a turn. Picking one closes the sheet.
+ */
+@Composable
+private fun PlayerPicker(mode: String, onDismiss: () -> Unit, onPicked: () -> Unit) {
+    val emby = mode == "emby"
+    val players = remember(emby) {
+        if (emby) Emby.installedPlayers() else Emby.installedStreamPlayers()
+    }
+    val current = if (emby) Emby.directPlayer() else Emby.streamPlayer()
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { first.requestFocus() }
+    }
+    BackHandler(onBack = onDismiss)
+
+    fun chosen() {
+        Emby.setPlayer(mode)
+        onPicked()
+        onDismiss()
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.6f))
+            .dismissOnTap(onDismiss)
+            .consumeTaps(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier
+                .width(780.dp)
+                .liquidGlass(24.dp)
+                .padding(horizontal = 26.dp, vertical = 20.dp),
+        ) {
+            BasicText(
+                stringResource(if (emby) R.string.wp_emby_player_emby else R.string.wp_emby_player_stream),
+                style = Type.Headline,
+            )
+            Spacer(Modifier.height(4.dp))
+            BasicText(
+                stringResource(if (emby) R.string.wp_emby_player_emby_hint else R.string.wp_emby_player_stream_hint),
+                style = Type.Caption.copy(color = Palette.TertiaryLabel),
+            )
+            Spacer(Modifier.height(12.dp))
+            if (players.isEmpty() && !emby) {
+                BasicText(
+                    stringResource(R.string.wp_emby_player_stream_none),
+                    style = Type.Body.copy(color = Palette.SecondaryLabel),
+                )
+            }
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Spacer(Modifier.width(8.dp))
+                var firstUsed = false
+                if (emby) {
+                    Chip(
+                        stringResource(R.string.wp_emby_player_auto),
+                        on = current.isBlank(),
+                        focusRequester = first,
+                        onFocused = { },
+                        holdLeft = true,
+                        holdRight = players.isEmpty(),
+                    ) {
+                        Emby.setAutoPlayer()
+                        chosen()
+                    }
+                    firstUsed = true
+                }
+                players.forEachIndexed { i, app ->
+                    Chip(
+                        app.label,
+                        on = current == app.packageName,
+                        focusRequester = if (firstUsed) null else first,
+                        onFocused = { },
+                        holdLeft = !emby && i == 0,
+                        holdRight = i == players.lastIndex,
+                    ) {
+                        if (emby) Emby.setDirectPlayer(app.packageName) else Emby.setStreamPlayer(app.packageName)
+                        chosen()
+                    }
+                    firstUsed = true
+                }
+                Spacer(Modifier.width(8.dp))
+            }
         }
     }
 }
@@ -1069,14 +1294,29 @@ private fun holdEdge(e: KeyEvent, holdLeft: Boolean, holdRight: Boolean): Boolea
     return held
 }
 
+/**
+ * The wallpaper row is the topmost focusable row of the sheet. Up from it finds no neighbour in
+ * the sheet and Compose hands the focus to Home behind it — the remote then appears to lose focus
+ * (the owner, 2026-12-14). Consume Up on this row so focus stays on the card; Down still reaches
+ * the rows beneath. Only the sheet's own wallpaper row uses this, not the pickers over it.
+ */
+private fun holdTop(e: KeyEvent, hold: Boolean): Boolean {
+    if (!hold) return false
+    val held = e.nativeKeyEvent.keyCode == NativeKeyEvent.KEYCODE_DPAD_UP
+    if (held && e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) Sounds.limit()
+    return held
+}
+
 /** A pill to pick one of a few options: a check on the chosen one, white when focused. */
 @Composable
 private fun Chip(
     label: String, on: Boolean, onFocused: (() -> Unit)? = null, pad: Dp = 20.dp,
-    holdLeft: Boolean = false, holdRight: Boolean = false, onClick: () -> Unit,
+    holdLeft: Boolean = false, holdRight: Boolean = false,
+    focusRequester: FocusRequester? = null, onClick: () -> Unit,
 ) {
     Pressable(
         onClick = onClick,
+        focusRequester = focusRequester,
         focusedScale = 1.06f,
         onKey = { e -> holdEdge(e, holdLeft, holdRight) },
     ) { state ->
@@ -1140,7 +1380,7 @@ private fun ActionChip(
     }
 }
 
-/** The kinds of screensaver, one row of chips: the labels are kept short so all six fit. */
+/** The kinds of screensaver, one row of chips: the labels are kept short so all seven fit. */
 @Composable
 private fun ScreensaverKind(note: (String?) -> Unit, onStart: () -> Unit) {
     val kinds = listOf(
@@ -1149,6 +1389,7 @@ private fun ScreensaverKind(note: (String?) -> Unit, onStart: () -> Unit) {
         ScreensaverMode.Videos to R.string.ss_videos,
         ScreensaverMode.Photos to R.string.ss_photos,
         ScreensaverMode.Webhost to R.string.ss_webhost,
+        ScreensaverMode.Emby to R.string.ss_emby,
         ScreensaverMode.System to R.string.ss_system,
     )
     // Read here, in composition: the chips call note() from their own callbacks.
@@ -1157,6 +1398,7 @@ private fun ScreensaverKind(note: (String?) -> Unit, onStart: () -> Unit) {
         Wallpapers.screensaver == ScreensaverMode.System -> R.string.ss_system_hint
         Wallpapers.screensaver == ScreensaverMode.FlipClock -> R.string.ss_flipclock_hint
         Wallpapers.screensaver == ScreensaverMode.Webhost -> R.string.ss_webhost_hint
+        Wallpapers.screensaver == ScreensaverMode.Emby -> R.string.ss_emby_hint
         Wallpapers.screensaverFollows -> R.string.ss_follow_hint
         AerialSettings.backStartsScreensaver -> R.string.ss_back_hint
         else -> null
@@ -1281,11 +1523,15 @@ private fun perAppChoices(): List<Wallpaper> {
     val videosTitle = stringResource(R.string.wp_videos_rotate)
     val dailyTitle = stringResource(R.string.wp_daily_latest)
     return remember(all, rotateTitle, videosTitle, dailyTitle) {
-        // Live films, the image host, My Photos (and their rotation with two or more), My Videos
-        // (and each film), the day's photo, the built-ins, the inputs last.
+        // Live films, the image host, the Emby library, My Photos (and their rotation with two or
+        // more), My Videos (and each film), the day's photo, the built-ins, the inputs last.
+        // Emby belongs here as much as in the main row: a tile given the library shows the
+        // current film's still, re-baked on each turn (the wallpaper engine already handles a
+        // per-app Emby in embyWanted/setPerApp/embyChanged); the picker just never listed it.
         buildList {
             addAll(all.filter { it.kind == WallpaperKind.Live })
             addAll(all.filter { it.kind == WallpaperKind.Webhost })
+            addAll(all.filter { it.kind == WallpaperKind.Emby })
             val photos = all.filter { it.kind == WallpaperKind.Photo }
             if (photos.size > 1) add(Wallpaper(Wallpapers.ROTATE_PHOTOS, WallpaperKind.Photo, rotateTitle))
             addAll(photos)
