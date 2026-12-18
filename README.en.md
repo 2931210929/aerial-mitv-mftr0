@@ -34,6 +34,9 @@ Apps only ever see 1080p (1920×1080 / 60 Hz); the panel's real resolution is no
 | **Video wallpapers** | Phone-uploaded videos as wallpaper, muted loops; a key press freezes the current frame | same |
 | **Personal image host** | Multiple named links; wallpaper and screensaver each pick one or more hosts or all aggregated, changes apply at once | Personalize → Wallpaper / Screensaver → Image host |
 | **Playback speed** | 0.5×–1.5× in 0.1 steps for video wallpapers and the screensaver | Personalize → Wallpaper / Screensaver |
+| **Emby library wallpaper** | Film stills from your own Emby library as wallpaper, a new film every 30 s, bottom dots to switch films; title logo, film info and trailer optional, long-press to blacklist | Personalize → Wallpaper → Emby; add servers and accounts on the web page under "Emby library settings" |
+| **Emby screensaver** | A new film every 30 s; right skips, Enter plays, holding Enter blacklists; time and film info can be toggled | Personalize → Screensaver → Emby |
+| **Config backup** | Export/import wallpaper, screensaver, Emby and Home layout settings; Home restarts after import (photos, videos and icon files not included) | Web page → Config backup |
 | **Fade between wallpapers** | Every wallpaper switch is a 650 ms dissolve | automatic |
 | **Wake splash** | 5 s spinner when waking from standby, then fades into Home; not on cold starts or restarts | Personalize → TV System → Wake animation |
 | **Single-video screensaver** | Loop one specific video as the screensaver | Personalize → Screensaver |
